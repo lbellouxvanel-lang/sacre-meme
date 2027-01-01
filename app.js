@@ -27,6 +27,24 @@ const MAX_REROLLS = 10;
 const CROSSFADE_MS = 900;
 const DEFAULT_AVATAR = "assets/avatars/01.webp";
 
+const FALLBACK_MUSIC = {
+  lobby: "audio/music/lobby.mp3",
+  round: "audio/music/lobby.mp3",
+  vote: "audio/music/vote.mp3",
+  podium: "audio/music/vote.mp3"
+};
+
+const FALLBACK_SFX = {
+  join: "audio/sfx/join.mp3",
+  submit: "audio/sfx/submit.mp3",
+  reroll: "audio/sfx/reroll.mp3",
+  countdown: "audio/sfx/countdown.mp3",
+  voteLike: "audio/sfx/vote-like.mp3",
+  voteMid: "audio/sfx/vote-mid.mp3",
+  voteNtm: "audio/sfx/vote-ntm.mp3",
+  podium: "audio/sfx/podium.mp3"
+};
+
 const state = {
   manifest: null,
   uid: null,
@@ -44,13 +62,13 @@ const state = {
   voteIndex: 0,
   timerInterval: null,
   countdownPlayed: false,
+  transitioningToVoteRound: 0,
   renderSeq: { round: 0, vote: 0 },
   audio: {
     muted: false,
     musicVol: 0.45,
     sfxVol: 0.8,
     currentPhase: null,
-    missingTracks: [],
     slots: {
       A: createMusicSlot(),
       B: createMusicSlot()
@@ -86,7 +104,6 @@ function showScreen(name) {
 function setTitleImageWithFallback(candidates) {
   const img = $("title-image");
   const fallback = $("title-fallback");
-  const msg = $("title-missing-msg");
   const list = [...new Set((candidates || []).filter(Boolean))];
   let idx = 0;
 
@@ -94,7 +111,6 @@ function setTitleImageWithFallback(candidates) {
     if (idx >= list.length) {
       img.classList.add("hidden");
       fallback.classList.remove("hidden");
-      msg.textContent = `Aucun visuel trouvé (${list.join(" / ")}).`;
       return;
     }
     const candidate = list[idx++];
@@ -120,15 +136,21 @@ async function loadManifest() {
   ]);
 }
 
-function recordMissingTrack(label) {
-  if (!state.audio.missingTracks.includes(label)) {
-    state.audio.missingTracks.push(label);
-  }
-  const pill = $("audio-diag");
-  if (pill) {
-    pill.textContent = `Audio manquant : ${state.audio.missingTracks.join(", ")}`;
-    pill.classList.remove("hidden");
-  }
+function getMusicEntry(phase) {
+  const m = state.manifest;
+  return (
+    m?.audio?.music?.[phase] ??
+    m?.music?.[phase] ??
+    FALLBACK_MUSIC[phase] ??
+    null
+  );
+}
+
+function getSfxSrc(key) {
+  const m = state.manifest;
+  const val = m?.audio?.sfx?.[key] ?? m?.sfx?.[key] ?? FALLBACK_SFX[key] ?? null;
+  if (!val) return null;
+  return typeof val === "string" ? val : val.src || null;
 }
 
 function cancelSlotFade(slot) {
@@ -176,11 +198,22 @@ function stopAllMusicImmediate() {
 
 function playSfx(key) {
   if (state.audio.muted) return;
-  const src = state.manifest?.audio?.sfx?.[key];
+  const src = getSfxSrc(key);
   if (!src) return;
+  const fallback = FALLBACK_SFX[key];
   const el = new Audio(encodeAssetUrl(src));
   el.volume = state.audio.sfxVol;
-  el.addEventListener("error", () => recordMissingTrack(`sfx/${key}`), { once: true });
+  if (fallback && fallback !== src) {
+    el.addEventListener(
+      "error",
+      () => {
+        const retry = new Audio(encodeAssetUrl(fallback));
+        retry.volume = state.audio.sfxVol;
+        retry.play().catch(() => {});
+      },
+      { once: true }
+    );
+  }
   el.play().catch(() => {});
 }
 
@@ -189,7 +222,7 @@ function setMusicPhase(phase, { force = false } = {}) {
   state.audio.currentPhase = phase;
   if (state.audio.muted) return;
 
-  const entry = state.manifest?.audio?.music?.[phase];
+  const entry = getMusicEntry(phase);
   if (!entry) return;
 
   const prevName = state.audio.activeSlot;
@@ -202,7 +235,11 @@ function setMusicPhase(phase, { force = false } = {}) {
   const primarySrc = isStream
     ? entry.src
     : encodeAssetUrl(typeof entry === "string" ? entry : entry.src);
-  const fallbackSrc = isStream && entry.fallback ? encodeAssetUrl(entry.fallback) : null;
+  const fallbackSrc = isStream
+    ? encodeAssetUrl(entry.fallback || FALLBACK_MUSIC.lobby)
+    : FALLBACK_MUSIC[phase]
+      ? encodeAssetUrl(FALLBACK_MUSIC[phase])
+      : null;
 
   nextSlot.isStream = isStream;
   nextSlot.el.loop = !isStream;
@@ -213,10 +250,8 @@ function setMusicPhase(phase, { force = false } = {}) {
     nextSlot.el.addEventListener(
       "error",
       () => {
-        if (!triedFallback && fallbackSrc) {
+        if (!triedFallback && fallbackSrc && fallbackSrc !== srcToUse) {
           startPlayback(fallbackSrc, true);
-        } else {
-          recordMissingTrack(phase);
         }
       },
       { once: true }
@@ -229,10 +264,8 @@ function setMusicPhase(phase, { force = false } = {}) {
         rampSlotGain(nextSlot, state.audio.musicVol, CROSSFADE_MS);
       })
       .catch(() => {
-        if (!triedFallback && fallbackSrc) {
+        if (!triedFallback && fallbackSrc && fallbackSrc !== srcToUse) {
           startPlayback(fallbackSrc, true);
-        } else {
-          recordMissingTrack(phase);
         }
       });
   };
@@ -492,7 +525,7 @@ async function enterLobby() {
   $("room-badge").textContent = state.roomCode;
   $("room-badge").classList.remove("hidden");
   $("lobby-code").textContent = state.roomCode;
-  $("lobby-mode").textContent = state.online ? "Firebase RTDB" : "Mode démo local";
+  $("lobby-mode").textContent = state.online ? "En ligne" : "Mode démo local";
 
   if (state.online) {
     const pRef = roomRef(`players/${state.uid}`);
@@ -514,6 +547,7 @@ async function enterLobby() {
       likes: 0,
       ntm: 0
     };
+    playSfx("join");
     syncRoomState(state.roomData);
   }
   showScreen("lobby");
@@ -530,6 +564,13 @@ function subscribeRoom() {
     state.roomData = data;
     syncRoomState(data);
   });
+}
+
+function allPlayersSubmitted(data, roundNum) {
+  const playerIds = Object.keys(data.players || {});
+  if (!playerIds.length) return false;
+  const subs = data.submissions?.[roundNum] || {};
+  return playerIds.every((pid) => Boolean(subs[pid]));
 }
 
 function syncRoomState(data) {
@@ -550,19 +591,35 @@ function syncRoomState(data) {
   $("btn-close-room").classList.toggle("hidden", !state.isHost);
 
   const phase = meta.phase || "lobby";
+  const roundNum = meta.round || 1;
+
+  if (phase === "round" && state.isHost && allPlayersSubmitted(data, roundNum)) {
+    if (state.transitioningToVoteRound !== roundNum) {
+      state.transitioningToVoteRound = roundNum;
+      clearInterval(state.timerInterval);
+      moveToVote(roundNum).catch(() => {
+        state.transitioningToVoteRound = 0;
+      });
+    }
+    return;
+  }
+
   if (phase === "lobby") {
+    state.transitioningToVoteRound = 0;
     clearInterval(state.timerInterval);
     setMusicPhase("lobby");
     showScreen("lobby");
   } else if (phase === "round") {
     setMusicPhase("round");
-    setupRound(meta.round || 1, meta.endsAt || Date.now() + ROUND_SECONDS * 1000);
+    setupRound(roundNum, meta.endsAt || Date.now() + ROUND_SECONDS * 1000);
     showScreen("round");
   } else if (phase === "vote") {
+    state.transitioningToVoteRound = 0;
     setMusicPhase("vote");
-    setupVote(meta.round || 1);
+    setupVote(roundNum);
     showScreen("vote");
   } else if (phase === "podium") {
+    state.transitioningToVoteRound = 0;
     clearInterval(state.timerInterval);
     setMusicPhase("podium");
     playSfx("podium");
@@ -572,6 +629,7 @@ function syncRoomState(data) {
 }
 
 async function startRound(roundNum) {
+  state.transitioningToVoteRound = 0;
   const endsAt = Date.now() + ROUND_SECONDS * 1000;
   if (state.online) {
     await update(roomRef("meta"), { phase: "round", round: roundNum, endsAt });
@@ -613,7 +671,10 @@ function setupRound(roundNum, endsAt) {
     if (rem === 0) {
       clearInterval(state.timerInterval);
       clock.classList.remove("hud-clock--urgent");
-      if (state.isHost) await moveToVote(roundNum);
+      if (state.isHost && state.transitioningToVoteRound !== roundNum) {
+        state.transitioningToVoteRound = roundNum;
+        await moveToVote(roundNum);
+      }
     }
   };
   updateClock();
@@ -655,6 +716,11 @@ async function submitMeme() {
   playSfx("submit");
   $("btn-submit-meme").disabled = true;
   $("round-status").textContent = "Mème validé.";
+
+  if (!state.online && state.isHost && state.roomData && allPlayersSubmitted(state.roomData, round)) {
+    clearInterval(state.timerInterval);
+    await moveToVote(round);
+  }
 }
 
 async function moveToVote(roundNum) {
@@ -823,7 +889,7 @@ function bindEvents() {
       await loadManifest();
       renderAvatarGrid();
     } catch {
-      $("title-status").textContent = "Manifest introuvable, mode secours.";
+      $("title-status").textContent = "";
       renderAvatarGrid();
     }
     await initFirebase();
@@ -906,6 +972,7 @@ function bindEvents() {
     state.lastRoundSeen = 0;
     state.submittedRound = 0;
     state.voteIndex = 0;
+    state.transitioningToVoteRound = 0;
     if (state.online && state.isHost) {
       await update(roomRef("meta"), { phase: "lobby", round: 0, endsAt: 0 });
     } else {
