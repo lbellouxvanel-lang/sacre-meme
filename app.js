@@ -80,6 +80,7 @@ const state = {
   renderSeq: { round: 0, vote: 0 },
   inviteCodeFromUrl: "",
   activeDrawer: null,
+  sendingChat: false,
   audio: {
     muted: false,
     musicVol: 0.45,
@@ -600,7 +601,9 @@ function allPlayersSubmitted(data, roundNum) {
 }
 
 function getRoundSubmissionEntries(data, roundNum) {
-  return Object.entries(data?.submissions?.[roundNum] || {});
+  return Object.entries(data?.submissions?.[roundNum] || {}).sort(
+    (a, b) => (a[1]?.submittedAt || 0) - (b[1]?.submittedAt || 0)
+  );
 }
 
 function hasVotedForTarget(roundVotes, voterId, targetId) {
@@ -617,6 +620,7 @@ function allEligibleVotedForTarget(data, roundNum, authorId) {
 
 function renderLiveLeaderboard(data) {
   const list = $("live-leaderboard");
+  if (!list) return;
   list.innerHTML = "";
   const meta = data.meta || {};
   const phase = meta.phase || "lobby";
@@ -674,10 +678,15 @@ function renderLiveLeaderboard(data) {
 
 function renderChat(data) {
   const list = $("chat-messages");
-  const msgs = Object.entries(data?.chat || {})
-    .map(([id, m]) => ({ id, ...m }))
+  if (!list) return;
+  const rawChat = data?.chat && typeof data.chat === "object" ? data.chat : {};
+  const msgs = Object.entries(rawChat)
+    .map(([id, m]) => ({ id, ...(m || {}) }))
+    .filter((m) => typeof m.text === "string" && m.text.trim().length > 0)
     .sort((a, b) => (a.ts || 0) - (b.ts || 0))
     .slice(-MAX_CHAT_MESSAGES);
+
+  const shouldStickBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
 
   list.innerHTML = "";
   for (const m of msgs) {
@@ -692,38 +701,55 @@ function renderChat(data) {
     const bodyWrap = document.createElement("div");
     const authorEl = document.createElement("span");
     authorEl.className = "chat-author";
-    authorEl.textContent = `${m.name || "Joueur"}:`;
+    authorEl.textContent = `${m.name || "Joueur"}: `;
 
     const textEl = document.createElement("span");
     textEl.className = "chat-body";
-    textEl.textContent = m.text || "";
+    textEl.textContent = m.text;
 
     bodyWrap.append(authorEl, textEl);
     li.append(img, bodyWrap);
     list.appendChild(li);
   }
-  list.scrollTop = list.scrollHeight;
+
+  if (shouldStickBottom) {
+    list.scrollTop = list.scrollHeight;
+  }
+}
+
+function appendLocalChatMessage(payload) {
+  state.roomData = state.roomData || {
+    meta: { hostId: state.uid, phase: "round", round: 1, endsAt: 0, voteIndex: 0, voteEndsAt: 0 },
+    players: {}, submissions: {}, votes: {}, chat: {}
+  };
+  state.roomData.chat = state.roomData.chat || {};
+  const key = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  state.roomData.chat[key] = payload;
+  renderChat(state.roomData);
 }
 
 async function sendChatMessage(text) {
   const clean = (text || "").trim().slice(0, 160);
-  if (!clean || !state.roomCode) return;
+  if (!clean) return;
+
   const payload = {
-    uid: state.uid,
+    uid: state.uid || "anon",
     name: state.profile.name || "Joueur",
     avatar: state.profile.avatar || DEFAULT_AVATAR,
     text: clean,
     ts: Date.now()
   };
 
-  if (state.online && state.db) {
-    await push(roomRef("chat"), payload);
-  } else {
-    state.roomData = state.roomData || { chat: {} };
-    state.roomData.chat = state.roomData.chat || {};
-    state.roomData.chat[`m-${Date.now()}-${Math.random()}`] = payload;
-    renderChat(state.roomData);
+  if (state.online && state.db && state.roomCode) {
+    try {
+      await push(roomRef("chat"), payload);
+      return;
+    } catch (err) {
+      console.warn("Chat RTDB refusé, repli local :", err);
+      state.online = false;
+    }
   }
+  appendLocalChatMessage(payload);
 }
 
 function syncRoomState(data) {
@@ -751,7 +777,7 @@ function syncRoomState(data) {
 
   const phase = meta.phase || "lobby";
   const roundNum = meta.round || 1;
-  const voteIndex = meta.voteIndex || 0;
+  const voteIndex = Number(meta.voteIndex) || 0;
 
   renderLiveLeaderboard(data);
   renderChat(data);
@@ -774,6 +800,7 @@ function syncRoomState(data) {
         const key = `vote-next-${roundNum}-${voteIndex}`;
         if (state.transitioningKey !== key) {
           state.transitioningKey = key;
+          clearInterval(state.voteTimerInterval);
           advanceVoteStep(roundNum, voteIndex, entries.length).catch(() => { state.transitioningKey = ""; });
         }
         return;
@@ -910,8 +937,10 @@ async function moveToVote(roundNum) {
   const voteEndsAt = Date.now() + VOTE_SECONDS * 1000;
   if (state.online) {
     await update(roomRef("meta"), { phase: "vote", round: roundNum, voteIndex: 0, voteEndsAt });
+    state.transitioningKey = "";
   } else {
     state.roomData.meta = { ...state.roomData.meta, phase: "vote", round: roundNum, voteIndex: 0, voteEndsAt };
+    state.transitioningKey = "";
     syncRoomState(state.roomData);
   }
 }
@@ -981,14 +1010,14 @@ function setupVote(roundNum, voteIndex, voteEndsAt) {
 async function castVote(value, sfxKey) {
   const meta = state.roomData?.meta || {};
   const round = meta.round || 1;
+  const voteIndex = Number(meta.voteIndex) || 0;
   const entries = getRoundSubmissionEntries(state.roomData, round);
-  if (!entries.length) return;
-  const [targetId] = entries[meta.voteIndex || 0] || [];
+  if (!entries[voteIndex]) return;
+  const [targetId] = entries[voteIndex];
   if (!targetId || targetId === state.uid) return;
 
   if (state.online) {
     await set(roomRef(`votes/${round}/${state.uid}/${targetId}`), value);
-    await recomputeScores();
   } else {
     state.roomData.votes[round] = state.roomData.votes[round] || {};
     state.roomData.votes[round][state.uid] = state.roomData.votes[round][state.uid] || {};
@@ -996,6 +1025,7 @@ async function castVote(value, sfxKey) {
     await recomputeScores();
     syncRoomState(state.roomData);
   }
+
   playSfx(sfxKey);
   $("btn-vote-like").disabled = true;
   $("btn-vote-mid").disabled = true;
@@ -1006,12 +1036,15 @@ async function castVote(value, sfxKey) {
 async function advanceVoteStep(roundNum, currentIndex, totalEntries) {
   await recomputeScores();
   if (currentIndex + 1 < totalEntries) {
+    const nextIndex = currentIndex + 1;
     const nextEndsAt = Date.now() + VOTE_SECONDS * 1000;
     if (state.online) {
-      await update(roomRef("meta"), { voteIndex: currentIndex + 1, voteEndsAt: nextEndsAt });
+      await update(roomRef("meta"), { voteIndex: nextIndex, voteEndsAt: nextEndsAt });
+      state.transitioningKey = "";
     } else {
-      state.roomData.meta.voteIndex = currentIndex + 1;
+      state.roomData.meta.voteIndex = nextIndex;
       state.roomData.meta.voteEndsAt = nextEndsAt;
+      state.transitioningKey = "";
       syncRoomState(state.roomData);
     }
   } else {
@@ -1027,8 +1060,10 @@ async function advanceFromVote() {
     await startRound(round + 1);
   } else if (state.online) {
     await update(roomRef("meta"), { phase: "podium" });
+    state.transitioningKey = "";
   } else {
     state.roomData.meta.phase = "podium";
+    state.transitioningKey = "";
     syncRoomState(state.roomData);
   }
 }
@@ -1241,11 +1276,18 @@ function bindEvents() {
 
   $("chat-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (state.sendingChat) return;
     const input = $("chat-input");
-    const val = input.value;
+    const val = input.value.trim();
+    if (!val) return;
+    state.sendingChat = true;
     input.value = "";
-    await sendChatMessage(val);
-    input.focus();
+    try {
+      await sendChatMessage(val);
+    } finally {
+      state.sendingChat = false;
+      input.focus();
+    }
   });
 
   $("fab-leaderboard").addEventListener("click", () => {
