@@ -13,18 +13,16 @@
 <body>
   <div class="bg-drift" aria-hidden="true"></div>
 
+  <!-- Écran titre plein écran -->
   <div id="title-screen" class="title-screen" aria-modal="true" role="dialog">
-    <div class="title-layout">
-      <div id="title-frame" class="title-visual shimmer-border">
-        <img id="title-image" src="assets/title.png" alt="Sacré Meme" />
-        <div id="title-fallback" class="title-fallback hidden">
-          <span class="title-wordmark">SACRÉ MEME</span>
-        </div>
-      </div>
-      <div class="title-cta">
-        <button id="btn-play" class="btn btn-accent btn-play shimmer-cta" type="button">JOUER</button>
-        <p id="title-status" class="status-line" aria-live="polite"></p>
-      </div>
+    <img id="title-image" class="title-bg-img" src="assets/title.png" alt="Sacré Meme" />
+    <div id="title-fallback" class="title-fallback hidden">
+      <span class="title-wordmark">SACRÉ MEME</span>
+    </div>
+    <div class="title-scrim" aria-hidden="true"></div>
+    <div class="title-cta">
+      <button id="btn-play" class="btn btn-accent btn-play shimmer-cta" type="button">JOUER</button>
+      <p id="title-status" class="status-line" aria-live="polite"></p>
     </div>
   </div>
 
@@ -53,7 +51,7 @@
           <div class="home-intro">
             <span class="meta-label">01 / Salon</span>
             <h1>Sacré <span class="accent-word">Meme</span></h1>
-            <p class="signature">Dix manches. Zéro pitié.</p>
+            <p class="signature">Raymond approuve.</p>
             <p class="intro-text">Crée un salon ou rejoins directement avec un code à 4 caractères.</p>
           </div>
           <div class="home-actions shimmer-border">
@@ -111,22 +109,29 @@
         </div>
       </section>
 
-      <!-- Workspace in-game avec colonne gauche persistante (Classement live + Tchat) -->
       <section id="screen-ingame" class="screen hidden">
+        <div id="drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+
         <div class="ingame-layout">
-          <aside class="side-rail">
-            <div class="rail-card">
-              <div class="rail-head">
-                <span class="meta-label">En direct</span>
-                <h3>Classement</h3>
+          <aside id="side-rail" class="side-rail" aria-label="Classement et tchat">
+            <div id="panel-leaderboard" class="rail-card">
+              <div class="rail-head rail-head--split">
+                <div>
+                  <span class="meta-label">En direct</span>
+                  <h3>Classement</h3>
+                </div>
+                <button class="btn-close-drawer" type="button" data-close-drawer aria-label="Fermer le classement">✕</button>
               </div>
               <ul id="live-leaderboard" class="live-rank-list"></ul>
             </div>
 
-            <div class="rail-card rail-chat">
-              <div class="rail-head">
-                <span class="meta-label">Salon</span>
-                <h3>Tchat</h3>
+            <div id="panel-chat" class="rail-card rail-chat">
+              <div class="rail-head rail-head--split">
+                <div>
+                  <span class="meta-label">Salon</span>
+                  <h3>Tchat</h3>
+                </div>
+                <button class="btn-close-drawer" type="button" data-close-drawer aria-label="Fermer le tchat">✕</button>
               </div>
               <ul id="chat-messages" class="chat-messages" aria-live="polite"></ul>
               <form id="chat-form" class="chat-form" autocomplete="off">
@@ -178,25 +183,20 @@
                 <div class="vote-dock">
                   <div id="vote-author" class="author-tag"></div>
                   <div class="vote-buttons">
-                    <button id="btn-vote-like" class="btn btn-vote btn-like" type="button">
-                      <span>wula je like</span>
-                      <span class="pts-tag">+3</span>
-                    </button>
-                    <button id="btn-vote-mid" class="btn btn-vote btn-mid" type="button">
-                      <span>mid</span>
-                      <span class="pts-tag">+1</span>
-                    </button>
-                    <button id="btn-vote-ntm" class="btn btn-vote btn-ntm" type="button">
-                      <span>nique ta mère</span>
-                      <span class="pts-tag">-1</span>
-                    </button>
+                    <button id="btn-vote-like" class="btn btn-vote btn-like" type="button">wula je like</button>
+                    <button id="btn-vote-mid" class="btn btn-vote btn-mid" type="button">mid</button>
+                    <button id="btn-vote-ntm" class="btn btn-vote btn-ntm" type="button">nique ta mère</button>
                   </div>
-                  <button id="btn-next-round" class="btn btn-outline btn-block hidden" type="button">Passer à la manche suivante</button>
                   <p id="vote-status" class="status-line"></p>
                 </div>
               </div>
             </div>
           </div>
+        </div>
+
+        <div class="mobile-fabs" aria-label="Raccourcis classement et tchat">
+          <button id="fab-leaderboard" class="fab-btn" type="button">Classement</button>
+          <button id="fab-chat" class="fab-btn fab-btn--accent" type="button">Tchat</button>
         </div>
       </section>
 
