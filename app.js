@@ -51,21 +51,18 @@ const state = {
     sfxVol: 0.8,
     currentPhase: null,
     missingTracks: [],
-    ctx: null,
     slots: {
       A: createMusicSlot(),
       B: createMusicSlot()
     },
-    activeSlot: "A",
-    fadeRaf: null
+    activeSlot: "A"
   }
 };
 
 function createMusicSlot() {
   const el = new Audio();
   el.preload = "auto";
-  el.crossOrigin = "anonymous";
-  return { el, gainNode: null, connected: false, isStream: false };
+  return { el, isStream: false, fadeRaf: null };
 }
 
 const $ = (id) => document.getElementById(id);
@@ -134,72 +131,35 @@ function recordMissingTrack(label) {
   }
 }
 
-function ensureAudioContext() {
-  const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  if (!AudioCtx) return null;
-  if (!state.audio.ctx) {
-    state.audio.ctx = new AudioCtx();
+function cancelSlotFade(slot) {
+  if (slot.fadeRaf) {
+    cancelAnimationFrame(slot.fadeRaf);
+    slot.fadeRaf = null;
   }
-  if (state.audio.ctx.state === "suspended") {
-    state.audio.ctx.resume().catch(() => {});
-  }
-  for (const key of ["A", "B"]) {
-    const slot = state.audio.slots[key];
-    if (!slot.connected && state.audio.ctx) {
-      try {
-        const source = state.audio.ctx.createMediaElementSource(slot.el);
-        const gainNode = state.audio.ctx.createGain();
-        gainNode.gain.value = 0;
-        source.connect(gainNode);
-        gainNode.connect(state.audio.ctx.destination);
-        slot.gainNode = gainNode;
-        slot.connected = true;
-      } catch {
-        slot.connected = false;
-      }
-    }
-  }
-  return state.audio.ctx;
 }
 
 function setSlotGain(slot, value) {
-  const clamped = Math.max(0, Math.min(1, value));
-  if (slot.connected && slot.gainNode && state.audio.ctx) {
-    const now = state.audio.ctx.currentTime;
-    slot.gainNode.gain.cancelScheduledValues(now);
-    slot.gainNode.gain.setValueAtTime(clamped, now);
-  } else {
-    slot.el.volume = clamped;
-  }
+  cancelSlotFade(slot);
+  slot.el.volume = Math.max(0, Math.min(1, value));
 }
 
 function rampSlotGain(slot, targetValue, durationMs, onComplete) {
+  cancelSlotFade(slot);
   const clampedTarget = Math.max(0, Math.min(1, targetValue));
-  if (slot.connected && slot.gainNode && state.audio.ctx) {
-    const ctx = state.audio.ctx;
-    const now = ctx.currentTime;
-    const gain = slot.gainNode.gain;
-    gain.cancelScheduledValues(now);
-    gain.setValueAtTime(gain.value, now);
-    gain.linearRampToValueAtTime(clampedTarget, now + durationMs / 1000);
-    if (onComplete) {
-      window.setTimeout(onComplete, durationMs + 40);
-    }
-    return;
-  }
-
   const startVol = slot.el.volume;
   const startTime = performance.now();
+
   const step = (now) => {
     const t = Math.min(1, (now - startTime) / durationMs);
     slot.el.volume = startVol + (clampedTarget - startVol) * t;
     if (t < 1) {
-      requestAnimationFrame(step);
-    } else if (onComplete) {
-      onComplete();
+      slot.fadeRaf = requestAnimationFrame(step);
+    } else {
+      slot.fadeRaf = null;
+      if (onComplete) onComplete();
     }
   };
-  requestAnimationFrame(step);
+  slot.fadeRaf = requestAnimationFrame(step);
 }
 
 function stopAllMusicImmediate() {
@@ -231,8 +191,6 @@ function setMusicPhase(phase, { force = false } = {}) {
 
   const entry = state.manifest?.audio?.music?.[phase];
   if (!entry) return;
-
-  ensureAudioContext();
 
   const prevName = state.audio.activeSlot;
   const nextName = prevName === "A" ? "B" : "A";
@@ -868,7 +826,6 @@ function bindEvents() {
       $("title-status").textContent = "Manifest introuvable, mode secours.";
       renderAvatarGrid();
     }
-    ensureAudioContext();
     await initFirebase();
     $("title-screen").classList.add("hidden");
     $("app").classList.remove("hidden");
@@ -878,7 +835,7 @@ function bindEvents() {
 
   $("btn-mute").addEventListener("click", () => {
     state.audio.muted = !state.audio.muted;
-    $("btn-mute").textContent = state.audio.muted ? "SON OFF" : "SON ON";
+    $("btn-mute").textContent = state.audio.muted ? "SON : OFF" : "SON : ON";
     if (state.audio.muted) {
       stopAllMusicImmediate();
     } else {

@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Sacré Meme</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230c0d10'/%3E%3Ctext x='32' y='45' text-anchor='middle' font-family='Impact,sans-serif' font-size='32' fill='%23d4ff3a'%3ESM%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%231C0D2E'/%3E%3Ctext x='50%25' y='56%25' dominant-baseline='middle' text-anchor='middle' font-family='Impact,sans-serif' font-weight='900' font-size='32' fill='%23F2B01E'%3ESM%3C/text%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@800;900&family=Caveat:wght@600&family=Montserrat:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -21,7 +21,7 @@
         </div>
       </div>
       <div class="title-cta">
-        <button id="btn-play" class="btn btn-acid btn-play" type="button">JOUER</button>
+        <button id="btn-play" class="btn btn-accent btn-play" type="button">JOUER</button>
         <p id="title-status" class="status-line" aria-live="polite"></p>
       </div>
     </div>
@@ -30,12 +30,12 @@
   <div id="app" class="app hidden">
     <header class="topbar">
       <div class="brand-row">
-        <span class="brand-name">SACRÉ MEME</span>
+        <span class="brand-name">Sacré Meme</span>
         <span id="room-badge" class="room-chip hidden"></span>
         <span id="audio-diag" class="diag-chip hidden" title="État audio"></span>
       </div>
       <div class="audio-row">
-        <button id="btn-mute" class="btn-mini" type="button">SON ON</button>
+        <button id="btn-mute" class="btn-mini" type="button">SON : ON</button>
         <label class="vol-control">
           <span>MUS</span>
           <input id="vol-music" type="range" min="0" max="100" value="45" />
@@ -51,16 +51,17 @@
       <section id="screen-home" class="screen screen--in">
         <div class="home-layout">
           <div class="home-intro">
-            <span class="meta-label">01 / SALON</span>
-            <h1>DIX MANCHES.<br />ZÉRO PITIÉ.</h1>
-            <p class="intro-text">Crée un code à 4 caractères ou rejoins directement la partie.</p>
+            <span class="meta-label">01 / Salon</span>
+            <h1>Sacré <span class="accent-word">Meme</span></h1>
+            <p class="signature">Dix manches. Zéro pitié.</p>
+            <p class="intro-text">Crée un salon ou rejoins directement avec un code à 4 caractères.</p>
           </div>
           <div class="home-actions">
-            <button id="btn-create-room" class="btn btn-acid btn-lg" type="button">CRÉER UN SALON</button>
+            <button id="btn-create-room" class="btn btn-accent btn-lg" type="button">Créer un salon</button>
             <div class="divider"><span>OU</span></div>
             <div class="join-bar">
               <input id="join-code" class="input code-input" type="text" maxlength="4" placeholder="CODE" autocomplete="off" />
-              <button id="btn-join-room" class="btn btn-coral" type="button">REJOINDRE</button>
+              <button id="btn-join-room" class="btn btn-outline" type="button">Rejoindre</button>
             </div>
             <p id="home-status" class="status-line"></p>
           </div>
@@ -70,20 +71,20 @@
       <section id="screen-profile" class="screen hidden">
         <div class="panel">
           <div class="panel-head">
-            <span class="meta-label">02 / JOUEUR</span>
-            <h2>TON PROFIL</h2>
+            <span class="meta-label">02 / Joueur</span>
+            <h2>Ton profil</h2>
           </div>
           <label class="field">
-            <span>PSEUDO</span>
+            <span>Pseudo</span>
             <input id="player-name" class="input" type="text" maxlength="24" placeholder="Ex. Raymond" />
           </label>
           <div class="field">
-            <span>AVATAR (DOUBLONS AUTORISÉS)</span>
+            <span>Avatar (doublons autorisés)</span>
             <div id="avatar-grid" class="avatar-grid"></div>
           </div>
           <div class="dock-actions">
-            <button id="btn-back-home" class="btn btn-outline" type="button">RETOUR</button>
-            <button id="btn-enter-lobby" class="btn btn-acid" type="button">ENTRER</button>
+            <button id="btn-back-home" class="btn btn-outline" type="button">Retour</button>
+            <button id="btn-enter-lobby" class="btn btn-accent" type="button">Entrer</button>
           </div>
         </div>
       </section>
@@ -92,16 +93,16 @@
         <div class="panel">
           <div class="panel-head panel-head--split">
             <div>
-              <span class="meta-label">03 / SALLE D'ATTENTE</span>
-              <h2>SALON <span id="lobby-code" class="code-badge"></span></h2>
+              <span class="meta-label">03 / Salle d'attente</span>
+              <h2>Salon <span id="lobby-code" class="code-badge"></span></h2>
               <p id="lobby-mode" class="status-line"></p>
             </div>
-            <button id="btn-copy-code" class="btn btn-outline" type="button">COPIER</button>
+            <button id="btn-copy-code" class="btn btn-outline" type="button">Copier</button>
           </div>
           <ul id="player-list" class="player-grid"></ul>
           <div class="dock-actions">
-            <button id="btn-start-game" class="btn btn-acid hidden" type="button">LANCER LA PARTIE</button>
-            <button id="btn-close-room" class="btn btn-coral hidden" type="button">FERMER LE SALON</button>
+            <button id="btn-start-game" class="btn btn-accent hidden" type="button">Lancer la partie</button>
+            <button id="btn-close-room" class="btn btn-danger hidden" type="button">Fermer le salon</button>
           </div>
         </div>
       </section>
@@ -109,7 +110,7 @@
       <section id="screen-round" class="screen hidden">
         <div class="play-layout">
           <div class="hud-bar">
-            <span id="round-label" class="hud-pill hud-pill--acid">MANCHE 1 / 10</span>
+            <span id="round-label" class="hud-pill hud-pill--accent">MANCHE 1 / 10</span>
             <span id="round-timer" class="hud-clock">90s</span>
             <span id="reroll-counter" class="hud-pill">RELANCES 10/10</span>
           </div>
@@ -121,12 +122,12 @@
 
             <div class="studio-dock">
               <label class="field">
-                <span>TEXTE (BANDE 20 %)</span>
+                <span>Texte (bande 20 %)</span>
                 <textarea id="meme-text" class="textarea" rows="3" maxlength="220" placeholder="Écris ta légende...&#10;Sauts de ligne autorisés"></textarea>
               </label>
               <div class="action-pair">
-                <button id="btn-reroll" class="btn btn-outline" type="button">RELANCER PHOTO</button>
-                <button id="btn-submit-meme" class="btn btn-acid" type="button">VALIDER</button>
+                <button id="btn-reroll" class="btn btn-outline" type="button">Relancer photo</button>
+                <button id="btn-submit-meme" class="btn btn-accent" type="button">Valider</button>
               </div>
               <p id="round-status" class="status-line"></p>
             </div>
@@ -137,7 +138,7 @@
       <section id="screen-vote" class="screen hidden">
         <div class="play-layout">
           <div class="hud-bar">
-            <span id="vote-round-label" class="hud-pill hud-pill--acid">VOTE — MANCHE 1 / 10</span>
+            <span id="vote-round-label" class="hud-pill hud-pill--accent">VOTE — MANCHE 1 / 10</span>
             <span id="vote-progress" class="hud-pill">0 / 0</span>
           </div>
 
@@ -154,10 +155,10 @@
                 <button id="btn-vote-ntm" class="btn btn-vote btn-ntm" type="button">nique ta mère</button>
               </div>
               <div class="nav-row">
-                <button id="btn-vote-prev" class="btn btn-outline" type="button">PRÉCÉDENT</button>
-                <button id="btn-vote-next" class="btn btn-outline" type="button">SUIVANT</button>
+                <button id="btn-vote-prev" class="btn btn-outline" type="button">Précédent</button>
+                <button id="btn-vote-next" class="btn btn-outline" type="button">Suivant</button>
               </div>
-              <button id="btn-next-round" class="btn btn-acid btn-block hidden" type="button">MANCHE SUIVANTE</button>
+              <button id="btn-next-round" class="btn btn-accent btn-block hidden" type="button">Manche suivante</button>
               <p id="vote-status" class="status-line"></p>
             </div>
           </div>
@@ -167,16 +168,16 @@
       <section id="screen-podium" class="screen hidden">
         <div class="panel">
           <div class="panel-head">
-            <span class="meta-label">FIN DE PARTIE</span>
-            <h2>PODIUM</h2>
+            <span class="meta-label">Fin de partie</span>
+            <h2>Podium</h2>
           </div>
           <div id="podium-top3" class="podium-grid"></div>
-          <h3 class="section-title">CLASSEMENT COMPLET</h3>
+          <h3 class="section-title">Classement complet</h3>
           <ol id="leaderboard" class="rank-list"></ol>
-          <h3 class="section-title">EXPORTS PNG</h3>
+          <h3 class="section-title">Exports PNG</h3>
           <div id="gallery-exports" class="export-grid"></div>
           <div class="dock-actions">
-            <button id="btn-replay" class="btn btn-acid" type="button">RETOUR AU SALON</button>
+            <button id="btn-replay" class="btn btn-accent" type="button">Retour au salon</button>
           </div>
         </div>
       </section>
