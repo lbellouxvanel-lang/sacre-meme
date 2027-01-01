@@ -1,0 +1,39 @@
+{
+  "titleImage": "assets/title.webp",
+  "avatars": [
+    "assets/avatars/01.webp",
+    "assets/avatars/02.jpg",
+    "assets/avatars/03.jpg",
+    "assets/avatars/04.jpg",
+    "assets/avatars/05.jpg",
+    "assets/avatars/06.jpeg",
+    "assets/avatars/07.jpg",
+    "assets/avatars/08.jpeg",
+    "assets/avatars/09.jpg",
+    "assets/avatars/10.webp"
+  ],
+  "photos": [],
+  "audio": {
+    "music": {
+      "lobby": "assets/audio/music/lobby.mp3",
+      "round": {
+        "type": "stream",
+        "label": "Djam Radio",
+        "src": "https://stream9.xdevel.com/audio1s976748-1515/stream/icecast.audio",
+        "fallback": "assets/audio/music/round.mp3"
+      },
+      "vote": "assets/audio/music/vote.mp3",
+      "podium": "assets/audio/music/podium.mp3"
+    },
+    "sfx": {
+      "join": "assets/audio/sfx/join.mp3",
+      "reroll": "assets/audio/sfx/reroll.mp3",
+      "countdown": "assets/audio/sfx/countdown.mp3",
+      "submit": "assets/audio/sfx/submit.mp3",
+      "voteLike": "assets/audio/sfx/vote-like.mp3",
+      "voteMid": "assets/audio/sfx/vote-mid.mp3",
+      "voteNtm": "assets/audio/sfx/vote-ntm.mp3",
+      "podium": "assets/audio/sfx/podium.mp3"
+    }
+  }
+}
