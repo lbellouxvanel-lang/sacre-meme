@@ -56,9 +56,14 @@ const $ = (id) => document.getElementById(id);
 function showScreen(name) {
   for (const el of document.querySelectorAll(".screen")) {
     el.classList.add("hidden");
+    el.classList.remove("screen--active");
   }
   const target = $(`screen-${name}`);
-  if (target) target.classList.remove("hidden");
+  if (target) {
+    target.classList.remove("hidden");
+    void target.offsetWidth;
+    target.classList.add("screen--active");
+  }
 }
 
 function encodeAssetUrl(path) {
@@ -165,20 +170,25 @@ function pickRandomPhoto(excludePath = null) {
 }
 
 function drawFittedMemeText(ctx, text, box) {
-  const maxWidth = box.width - box.padding * 2;
-  const maxHeight = box.height - box.padding * 2;
-  const minSize = 20;
-  let fontSize = 64;
+  const maxWidth = box.width - box.padX * 2;
+  const maxHeight = box.height - box.padY * 2;
+  const minSize = 14;
+  const maxSize = 96;
 
-  const clean = (text || "").trim();
+  const clean = (text || "").replace(/\r\n/g, "\n").trim();
   if (!clean) return;
 
   function wrapLines(size) {
     ctx.font = `900 ${size}px Impact, "Arial Black", sans-serif`;
     const paragraphs = clean.split("\n");
     const lines = [];
+
     for (const para of paragraphs) {
-      const words = para.split(/\s+/);
+      if (!para.trim()) {
+        lines.push("");
+        continue;
+      }
+      const words = para.trim().split(/\s+/);
       let current = "";
       for (const word of words) {
         const test = current ? `${current} ${word}` : word;
@@ -186,7 +196,21 @@ function drawFittedMemeText(ctx, text, box) {
           current = test;
         } else {
           if (current) lines.push(current);
-          current = word;
+          if (ctx.measureText(word).width <= maxWidth) {
+            current = word;
+          } else {
+            let chunk = "";
+            for (const ch of word) {
+              const nextChunk = chunk + ch;
+              if (ctx.measureText(nextChunk).width <= maxWidth) {
+                chunk = nextChunk;
+              } else {
+                if (chunk) lines.push(chunk);
+                chunk = ch;
+              }
+            }
+            current = chunk;
+          }
         }
       }
       if (current) lines.push(current);
@@ -194,29 +218,40 @@ function drawFittedMemeText(ctx, text, box) {
     return lines;
   }
 
-  let lines = [];
-  let lineHeight = 0;
+  let bestSize = minSize;
+  let bestLines = wrapLines(minSize);
+  let bestLineHeight = minSize * 1.08;
 
-  while (fontSize >= minSize) {
-    lines = wrapLines(fontSize);
-    lineHeight = fontSize * 1.15;
+  let lo = minSize;
+  let hi = maxSize;
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const lines = wrapLines(mid);
+    const lineHeight = mid * 1.08;
     const totalHeight = lines.length * lineHeight;
-    const widestLine = Math.max(...lines.map((l) => ctx.measureText(l).width), 0);
-    if (totalHeight <= maxHeight && widestLine <= maxWidth) break;
-    fontSize -= 2;
+    const widest = Math.max(...lines.map((l) => ctx.measureText(l).width), 0);
+
+    if (totalHeight <= maxHeight && widest <= maxWidth) {
+      bestSize = mid;
+      bestLines = lines;
+      bestLineHeight = lineHeight;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
   }
 
-  ctx.font = `900 ${fontSize}px Impact, "Arial Black", sans-serif`;
-  ctx.fillStyle = "#000000";
+  ctx.font = `900 ${bestSize}px Impact, "Arial Black", sans-serif`;
+  ctx.fillStyle = "#0d0d0d";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
 
-  const totalHeight = lines.length * lineHeight;
-  let y = box.y + (box.height - totalHeight) / 2 + lineHeight / 2;
+  const totalHeight = bestLines.length * bestLineHeight;
+  let y = box.y + (box.height - totalHeight) / 2 + bestLineHeight / 2;
 
-  for (const line of lines) {
+  for (const line of bestLines) {
     ctx.fillText(line, box.x + box.width / 2, y);
-    y += lineHeight;
+    y += bestLineHeight;
   }
 }
 
@@ -233,9 +268,8 @@ function loadImage(src) {
 async function renderMemeToCanvas(canvas, text, photoPath) {
   const ctx = canvas.getContext("2d");
   const size = canvas.width;
-  const topHeight = Math.round(size * 0.4375); // 472px sur 1080px
-  const photoHeight = Math.round((size * 9) / 16); // 607px sur 1080px
-  const photoY = size - photoHeight;
+  const topHeight = Math.round(size * 0.2);
+  const photoHeight = size - topHeight;
 
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, size, size);
@@ -243,22 +277,23 @@ async function renderMemeToCanvas(canvas, text, photoPath) {
   if (photoPath) {
     const img = await loadImage(photoPath);
     if (img) {
-      ctx.drawImage(img, 0, photoY, size, photoHeight);
+      ctx.drawImage(img, 0, topHeight, size, photoHeight);
     } else {
-      ctx.fillStyle = "#e5e5e5";
-      ctx.fillRect(0, photoY, size, photoHeight);
+      ctx.fillStyle = "#e6e1d6";
+      ctx.fillRect(0, topHeight, size, photoHeight);
     }
   }
 
-  ctx.fillStyle = "#111111";
-  ctx.fillRect(0, photoY - 4, size, 4);
+  ctx.fillStyle = "#0d0d0d";
+  ctx.fillRect(0, topHeight - 3, size, 3);
 
   drawFittedMemeText(ctx, text, {
     x: 0,
     y: 0,
     width: size,
     height: topHeight,
-    padding: 32
+    padX: 16,
+    padY: 12
   });
 }
 
@@ -331,7 +366,7 @@ async function enterLobby() {
   $("room-badge").textContent = state.roomCode;
   $("room-badge").classList.remove("hidden");
   $("lobby-code").textContent = state.roomCode;
-  $("lobby-mode").textContent = state.online ? "Firebase Realtime Database" : "Mode démo local";
+  $("lobby-mode").textContent = state.online ? "Firebase RTDB" : "Mode démo local";
 
   if (state.online) {
     const pRef = roomRef(`players/${state.uid}`);
@@ -376,9 +411,9 @@ function syncRoomState(data) {
 
   const list = $("player-list");
   list.innerHTML = "";
-  for (const [id, p] of Object.entries(players)) {
+  for (const [, p] of Object.entries(players)) {
     const li = document.createElement("li");
-    li.className = "player-card";
+    li.className = "roster-item";
     li.innerHTML = `<img class="avatar-img" src="${encodeAssetUrl(p.avatar)}" alt="" /><span>${p.name}</span>`;
     list.appendChild(li);
   }
@@ -428,19 +463,22 @@ function setupRound(roundNum, endsAt) {
     $("round-status").textContent = "";
   }
   $("round-label").textContent = `MANCHE ${roundNum} / ${TOTAL_ROUNDS}`;
-  $("reroll-counter").textContent = `Relances : ${state.rerollsLeft}/${MAX_REROLLS}`;
+  $("reroll-counter").textContent = `RELANCES ${state.rerollsLeft}/${MAX_REROLLS}`;
   renderMemeToCanvas($("meme-canvas"), $("meme-text").value, state.roundPhoto);
 
   clearInterval(state.timerInterval);
+  const clock = $("round-timer");
   state.timerInterval = setInterval(async () => {
     const rem = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
-    $("round-timer").textContent = `${rem}s`;
+    clock.textContent = `${rem}s`;
+    clock.classList.toggle("clock--urgent", rem <= 10 && rem > 0);
     if (rem <= 10 && rem > 0 && !state.countdownPlayed) {
       state.countdownPlayed = true;
       playSfx("countdown");
     }
     if (rem === 0) {
       clearInterval(state.timerInterval);
+      clock.classList.remove("clock--urgent");
       if (state.isHost) {
         await moveToVote(roundNum);
       }
@@ -452,9 +490,15 @@ async function rerollPhoto() {
   if (state.rerollsLeft <= 0) return;
   state.rerollsLeft -= 1;
   state.roundPhoto = pickRandomPhoto(state.roundPhoto);
-  $("reroll-counter").textContent = `Relances : ${state.rerollsLeft}/${MAX_REROLLS}`;
+  $("reroll-counter").textContent = `RELANCES ${state.rerollsLeft}/${MAX_REROLLS}`;
   if (state.rerollsLeft === 0) $("btn-reroll").disabled = true;
   playSfx("reroll");
+
+  const box = $("round-canvas-box");
+  box.classList.remove("meme-frame--reroll");
+  void box.offsetWidth;
+  box.classList.add("meme-frame--reroll");
+
   await renderMemeToCanvas($("meme-canvas"), $("meme-text").value, state.roundPhoto);
 }
 
@@ -509,7 +553,7 @@ function setupVote(roundNum) {
   $("btn-vote-like").disabled = isSelf;
   $("btn-vote-mid").disabled = isSelf;
   $("btn-vote-ntm").disabled = isSelf;
-  $("vote-status").textContent = isSelf ? "Tu ne peux pas voter pour ton propre mème." : "";
+  $("vote-status").textContent = isSelf ? "Vote interdit sur ton propre mème." : "";
 }
 
 async function castVote(value, sfxKey) {
@@ -586,12 +630,13 @@ async function renderPodium() {
   const players = Object.entries(state.roomData?.players || {}).sort(comparePlayers);
   const top3 = $("podium-top3");
   top3.innerHTML = "";
-  players.slice(0, 3).forEach(([id, p], idx) => {
+  players.slice(0, 3).forEach(([, p], idx) => {
     const div = document.createElement("div");
     div.className = `podium-card ${idx === 0 ? "rank-1" : ""}`;
+    div.style.animationDelay = `${idx * 90}ms`;
     div.innerHTML = `
-      <div class="badge">#${idx + 1}</div>
-      <img class="avatar-img" style="width:72px;height:72px;margin:10px auto;" src="${encodeAssetUrl(p.avatar)}" alt="" />
+      <div class="pill">#${idx + 1}</div>
+      <img class="avatar-img" style="width:74px;height:74px;margin:12px auto;" src="${encodeAssetUrl(p.avatar)}" alt="" />
       <div><strong>${p.name}</strong></div>
       <div>${p.score} pts (${p.likes} likes / ${p.ntm} ntm)</div>
     `;
@@ -621,10 +666,10 @@ async function renderPodium() {
       const filename = `sacre-meme-m${String(roundKey).padStart(2, "0")}-${author.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.png`;
 
       const item = document.createElement("div");
-      item.className = "gallery-item";
+      item.className = "gallery-card";
       item.innerHTML = `
         <img src="${dataUrl}" alt="${filename}" />
-        <a class="btn btn-small" href="${dataUrl}" download="${filename}">Télécharger</a>
+        <a class="btn btn-chip" href="${dataUrl}" download="${filename}">TÉLÉCHARGER</a>
       `;
       gallery.appendChild(item);
     }
@@ -638,7 +683,7 @@ function bindEvents() {
       await loadManifest();
       renderAvatarGrid();
     } catch {
-      $("title-status").textContent = "Manifest manquant, mode secours.";
+      $("title-status").textContent = "Manifest introuvable.";
     }
     await initFirebase();
     $("title-screen").classList.add("hidden");
@@ -649,7 +694,7 @@ function bindEvents() {
 
   $("btn-mute").addEventListener("click", () => {
     state.audio.muted = !state.audio.muted;
-    $("btn-mute").textContent = state.audio.muted ? "Son : OFF" : "Son : ON";
+    $("btn-mute").textContent = state.audio.muted ? "SON OFF" : "SON ON";
     if (state.audio.muted) {
       stopAllMusic();
     } else {
