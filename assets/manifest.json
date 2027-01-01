@@ -12,14 +12,24 @@
     "assets/avatars/09.jpg",
     "assets/avatars/10.webp"
   ],
-  "photos": [],
+  "photos": [
+    "assets/photos/20241025_142845.jpg",
+    "assets/photos/IMG-20250223-WA0016.jpg",
+    "assets/photos/IMG20250403130531.jpg",
+    "assets/photos/IMG20250420220348.jpg",
+    "assets/photos/IMG-20240827-WA0001.jpg",
+    "assets/photos/20240530_013258-POP_OUT.jpg",
+    "assets/photos/IMG-20240506-WA0001.jpg",
+    "assets/photos/101_0680.JPG",
+    "assets/photos/IMG20250712152307.jpg"
+  ],
   "audio": {
     "music": {
       "lobby": "assets/audio/music/lobby.mp3",
       "round": {
         "type": "stream",
-        "label": "Djam Radio",
-        "src": "https://stream9.xdevel.com/audio1s976748-1515/stream/icecast.audio",
+        "label": "Zeno FM",
+        "src": "https://stream.zeno.fm/00rt0rdm7k8uv",
         "fallback": "assets/audio/music/round.mp3"
       },
       "vote": "assets/audio/music/vote.mp3",
