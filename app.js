@@ -24,6 +24,7 @@ const FIREBASE_CONFIG = {
 const TOTAL_ROUNDS = 10;
 const ROUND_SECONDS = 90;
 const MAX_REROLLS = 10;
+const FADE_MS = 900;
 
 const state = {
   manifest: null,
@@ -46,36 +47,78 @@ const state = {
     musicVol: 0.45,
     sfxVol: 0.8,
     currentPhase: null,
-    musicEl: new Audio(),
-    streamEl: new Audio()
+    missingTracks: [],
+    fadeTimer: null,
+    slotA: new Audio(),
+    slotB: new Audio(),
+    activeSlot: "A"
   }
 };
 
 const $ = (id) => document.getElementById(id);
 
+function encodeAssetUrl(path) {
+  return encodeURI(path || "");
+}
+
 function showScreen(name) {
   for (const el of document.querySelectorAll(".screen")) {
     el.classList.add("hidden");
-    el.classList.remove("screen--active");
+    el.classList.remove("screen--in");
   }
   const target = $(`screen-${name}`);
   if (target) {
     target.classList.remove("hidden");
     void target.offsetWidth;
-    target.classList.add("screen--active");
+    target.classList.add("screen--in");
   }
 }
 
-function encodeAssetUrl(path) {
-  return encodeURI(path || "");
+function setTitleImageWithFallback(candidates) {
+  const img = $("title-image");
+  const fallback = $("title-fallback");
+  const msg = $("title-missing-msg");
+  const list = candidates.filter(Boolean);
+  let idx = 0;
+
+  function tryNext() {
+    if (idx >= list.length) {
+      img.classList.add("hidden");
+      fallback.classList.remove("hidden");
+      msg.textContent = `Aucun visuel trouvé (${list.join(" / ")}).`;
+      return;
+    }
+    const candidate = list[idx++];
+    img.onload = () => {
+      fallback.classList.add("hidden");
+      img.classList.remove("hidden");
+    };
+    img.onerror = tryNext;
+    img.src = encodeAssetUrl(candidate);
+  }
+  tryNext();
 }
 
 async function loadManifest() {
   const res = await fetch("assets/manifest.json", { cache: "no-store" });
   if (!res.ok) throw new Error("Manifest introuvable");
   state.manifest = await res.json();
-  if (state.manifest.titleImage) {
-    $("title-image").src = encodeAssetUrl(state.manifest.titleImage);
+  const titleCandidates = [
+    state.manifest.titleImage,
+    "assets/title.png",
+    "assets/title.webp"
+  ];
+  setTitleImageWithFallback(titleCandidates);
+}
+
+function recordMissingTrack(label) {
+  if (!state.audio.missingTracks.includes(label)) {
+    state.audio.missingTracks.push(label);
+  }
+  const pill = $("audio-diag");
+  if (pill) {
+    pill.textContent = `Audio manquant : ${state.audio.missingTracks.join(", ")}`;
+    pill.classList.remove("hidden");
   }
 }
 
@@ -85,52 +128,89 @@ function playSfx(key) {
   if (!src) return;
   const el = new Audio(encodeAssetUrl(src));
   el.volume = state.audio.sfxVol;
+  el.onerror = () => recordMissingTrack(`sfx/${key}`);
   el.play().catch(() => {});
 }
 
-function stopAllMusic() {
-  state.audio.musicEl.pause();
-  state.audio.musicEl.currentTime = 0;
-  state.audio.streamEl.pause();
-  state.audio.streamEl.src = "";
+function getSlot(name) {
+  return name === "A" ? state.audio.slotA : state.audio.slotB;
+}
+
+function fadeAudio(el, fromVol, toVol, durationMs, onDone) {
+  const start = performance.now();
+  function step(now) {
+    const t = Math.min(1, (now - start) / durationMs);
+    el.volume = Math.max(0, Math.min(1, fromVol + (toVol - fromVol) * t));
+    if (t < 1) {
+      state.audio.fadeTimer = requestAnimationFrame(step);
+    } else if (onDone) {
+      onDone();
+    }
+  }
+  cancelAnimationFrame(state.audio.fadeTimer);
+  state.audio.fadeTimer = requestAnimationFrame(step);
+}
+
+function stopAllMusicImmediate() {
+  cancelAnimationFrame(state.audio.fadeTimer);
+  for (const el of [state.audio.slotA, state.audio.slotB]) {
+    el.pause();
+    el.volume = 0;
+  }
 }
 
 function setMusicPhase(phase) {
   if (state.audio.currentPhase === phase) return;
   state.audio.currentPhase = phase;
-  stopAllMusic();
   if (state.audio.muted) return;
 
   const entry = state.manifest?.audio?.music?.[phase];
   if (!entry) return;
 
-  if (typeof entry === "object" && entry.type === "stream") {
-    const stream = state.audio.streamEl;
-    stream.src = entry.src;
-    stream.volume = state.audio.musicVol;
-    stream.play().catch(() => {
-      if (entry.fallback) {
-        state.audio.musicEl.src = encodeAssetUrl(entry.fallback);
-        state.audio.musicEl.loop = true;
-        state.audio.musicEl.volume = state.audio.musicVol;
-        state.audio.musicEl.play().catch(() => {});
-      }
-    });
-    return;
-  }
+  const prevSlot = getSlot(state.audio.activeSlot);
+  const nextName = state.audio.activeSlot === "A" ? "B" : "A";
+  const nextSlot = getSlot(nextName);
+  state.audio.activeSlot = nextName;
 
-  const src = typeof entry === "string" ? entry : entry.src;
-  if (!src) return;
-  state.audio.musicEl.src = encodeAssetUrl(src);
-  state.audio.musicEl.loop = true;
-  state.audio.musicEl.volume = state.audio.musicVol;
-  state.audio.musicEl.play().catch(() => {});
+  const isStream = typeof entry === "object" && entry.type === "stream";
+  const primarySrc = isStream ? entry.src : encodeAssetUrl(typeof entry === "string" ? entry : entry.src);
+  const fallbackSrc = isStream && entry.fallback ? encodeAssetUrl(entry.fallback) : null;
+
+  nextSlot.loop = !isStream;
+  nextSlot.volume = 0;
+  nextSlot.onerror = () => {
+    if (fallbackSrc && nextSlot.src !== fallbackSrc) {
+      nextSlot.src = fallbackSrc;
+      nextSlot.play().catch(() => recordMissingTrack(phase));
+    } else {
+      recordMissingTrack(phase);
+    }
+  };
+  nextSlot.src = primarySrc;
+
+  nextSlot.play().then(() => {
+    fadeAudio(nextSlot, 0, state.audio.musicVol, FADE_MS);
+  }).catch(() => {
+    if (fallbackSrc) {
+      nextSlot.src = fallbackSrc;
+      nextSlot.play().then(() => fadeAudio(nextSlot, 0, state.audio.musicVol, FADE_MS)).catch(() => recordMissingTrack(phase));
+    } else {
+      recordMissingTrack(phase);
+    }
+  });
+
+  if (!prevSlot.paused) {
+    const startVol = prevSlot.volume;
+    fadeAudio(prevSlot, startVol, 0, FADE_MS, () => {
+      prevSlot.pause();
+      if (prevSlot.src.includes("zeno.fm")) prevSlot.src = "";
+    });
+  }
 }
 
-function applyAudioVolumes() {
-  const mVol = state.audio.muted ? 0 : state.audio.musicVol;
-  state.audio.musicEl.volume = mVol;
-  state.audio.streamEl.volume = mVol;
+function applyMusicVolume() {
+  if (state.audio.muted) return;
+  getSlot(state.audio.activeSlot).volume = state.audio.musicVol;
 }
 
 async function initFirebase() {
@@ -150,9 +230,7 @@ async function initFirebase() {
 function randomCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let out = "";
-  for (let i = 0; i < 4; i++) {
-    out += chars[Math.floor(Math.random() * chars.length)];
-  }
+  for (let i = 0; i < 4; i++) out += chars[Math.floor(Math.random() * chars.length)];
   return out;
 }
 
@@ -182,7 +260,6 @@ function drawFittedMemeText(ctx, text, box) {
     ctx.font = `900 ${size}px Impact, "Arial Black", sans-serif`;
     const paragraphs = clean.split("\n");
     const lines = [];
-
     for (const para of paragraphs) {
       if (!para.trim()) {
         lines.push("");
@@ -221,9 +298,9 @@ function drawFittedMemeText(ctx, text, box) {
   let bestSize = minSize;
   let bestLines = wrapLines(minSize);
   let bestLineHeight = minSize * 1.08;
-
   let lo = minSize;
   let hi = maxSize;
+
   while (lo <= hi) {
     const mid = Math.floor((lo + hi) / 2);
     const lines = wrapLines(mid);
@@ -242,13 +319,12 @@ function drawFittedMemeText(ctx, text, box) {
   }
 
   ctx.font = `900 ${bestSize}px Impact, "Arial Black", sans-serif`;
-  ctx.fillStyle = "#0d0d0d";
+  ctx.fillStyle = "#0f1115";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
 
   const totalHeight = bestLines.length * bestLineHeight;
   let y = box.y + (box.height - totalHeight) / 2 + bestLineHeight / 2;
-
   for (const line of bestLines) {
     ctx.fillText(line, box.x + box.width / 2, y);
     y += bestLineHeight;
@@ -284,7 +360,7 @@ async function renderMemeToCanvas(canvas, text, photoPath) {
     }
   }
 
-  ctx.fillStyle = "#0d0d0d";
+  ctx.fillStyle = "#0f1115";
   ctx.fillRect(0, topHeight - 3, size, 3);
 
   drawFittedMemeText(ctx, text, {
@@ -323,12 +399,7 @@ async function createRoom() {
   state.roomCode = code;
   state.isHost = true;
   if (state.online) {
-    await set(roomRef("meta"), {
-      hostId: state.uid,
-      phase: "lobby",
-      round: 0,
-      endsAt: 0
-    });
+    await set(roomRef("meta"), { hostId: state.uid, phase: "lobby", round: 0, endsAt: 0 });
   } else {
     state.roomData = {
       meta: { hostId: state.uid, phase: "lobby", round: 0, endsAt: 0 },
@@ -370,13 +441,7 @@ async function enterLobby() {
 
   if (state.online) {
     const pRef = roomRef(`players/${state.uid}`);
-    await set(pRef, {
-      name: state.profile.name,
-      avatar: state.profile.avatar,
-      score: 0,
-      likes: 0,
-      ntm: 0
-    });
+    await set(pRef, { name: state.profile.name, avatar: state.profile.avatar, score: 0, likes: 0, ntm: 0 });
     onDisconnect(pRef).remove();
     playSfx("join");
     subscribeRoom();
@@ -395,8 +460,7 @@ async function enterLobby() {
 
 function subscribeRoom() {
   if (state.roomUnsub) state.roomUnsub();
-  const r = roomRef();
-  state.roomUnsub = onValue(r, (snap) => {
+  state.roomUnsub = onValue(roomRef(), (snap) => {
     const data = snap.val();
     if (!data) return;
     state.roomData = data;
@@ -413,7 +477,7 @@ function syncRoomState(data) {
   list.innerHTML = "";
   for (const [, p] of Object.entries(players)) {
     const li = document.createElement("li");
-    li.className = "roster-item";
+    li.className = "player-chip";
     li.innerHTML = `<img class="avatar-img" src="${encodeAssetUrl(p.avatar)}" alt="" /><span>${p.name}</span>`;
     list.appendChild(li);
   }
@@ -471,17 +535,15 @@ function setupRound(roundNum, endsAt) {
   state.timerInterval = setInterval(async () => {
     const rem = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
     clock.textContent = `${rem}s`;
-    clock.classList.toggle("clock--urgent", rem <= 10 && rem > 0);
+    clock.classList.toggle("hud-clock--urgent", rem <= 10 && rem > 0);
     if (rem <= 10 && rem > 0 && !state.countdownPlayed) {
       state.countdownPlayed = true;
       playSfx("countdown");
     }
     if (rem === 0) {
       clearInterval(state.timerInterval);
-      clock.classList.remove("clock--urgent");
-      if (state.isHost) {
-        await moveToVote(roundNum);
-      }
+      clock.classList.remove("hud-clock--urgent");
+      if (state.isHost) await moveToVote(roundNum);
     }
   }, 250);
 }
@@ -495,20 +557,16 @@ async function rerollPhoto() {
   playSfx("reroll");
 
   const box = $("round-canvas-box");
-  box.classList.remove("meme-frame--reroll");
+  box.classList.remove("meme-box--reroll");
   void box.offsetWidth;
-  box.classList.add("meme-frame--reroll");
+  box.classList.add("meme-box--reroll");
 
   await renderMemeToCanvas($("meme-canvas"), $("meme-text").value, state.roundPhoto);
 }
 
 async function submitMeme() {
   const round = state.roomData?.meta?.round || 1;
-  const payload = {
-    photo: state.roundPhoto,
-    text: ($("meme-text").value || "").trim().slice(0, 220),
-    submittedAt: Date.now()
-  };
+  const payload = { photo: state.roundPhoto, text: ($("meme-text").value || "").trim().slice(0, 220), submittedAt: Date.now() };
   if (state.online) {
     await set(roomRef(`submissions/${round}/${state.uid}`), payload);
   } else {
@@ -558,8 +616,7 @@ function setupVote(roundNum) {
 
 async function castVote(value, sfxKey) {
   const round = state.roomData?.meta?.round || 1;
-  const subs = state.roomData?.submissions?.[round] || {};
-  const entries = Object.entries(subs);
+  const entries = Object.entries(state.roomData?.submissions?.[round] || {});
   if (!entries.length) return;
   const [targetId] = entries[state.voteIndex];
   if (targetId === state.uid) return;
@@ -590,12 +647,10 @@ async function advanceFromVote() {
 
 async function recomputeScores() {
   const players = state.roomData?.players || {};
-  const votesByRound = state.roomData?.votes || {};
   const totals = {};
-  for (const id of Object.keys(players)) {
-    totals[id] = { score: 0, likes: 0, ntm: 0 };
-  }
-  for (const roundVotes of Object.values(votesByRound)) {
+  for (const id of Object.keys(players)) totals[id] = { score: 0, likes: 0, ntm: 0 };
+
+  for (const roundVotes of Object.values(state.roomData?.votes || {})) {
     for (const targets of Object.values(roundVotes || {})) {
       for (const [targetId, val] of Object.entries(targets || {})) {
         if (!totals[targetId]) continue;
@@ -605,6 +660,7 @@ async function recomputeScores() {
       }
     }
   }
+
   if (state.online) {
     const updates = {};
     for (const [id, stats] of Object.entries(totals)) {
@@ -632,10 +688,10 @@ async function renderPodium() {
   top3.innerHTML = "";
   players.slice(0, 3).forEach(([, p], idx) => {
     const div = document.createElement("div");
-    div.className = `podium-card ${idx === 0 ? "rank-1" : ""}`;
+    div.className = `podium-tile ${idx === 0 ? "rank-1" : ""}`;
     div.style.animationDelay = `${idx * 90}ms`;
     div.innerHTML = `
-      <div class="pill">#${idx + 1}</div>
+      <div class="hud-tag">#${idx + 1}</div>
       <img class="avatar-img" style="width:74px;height:74px;margin:12px auto;" src="${encodeAssetUrl(p.avatar)}" alt="" />
       <div><strong>${p.name}</strong></div>
       <div>${p.score} pts (${p.likes} likes / ${p.ntm} ntm)</div>
@@ -653,12 +709,11 @@ async function renderPodium() {
 
   const gallery = $("gallery-exports");
   gallery.innerHTML = "";
-  const subsByRound = state.roomData?.submissions || {};
   const tempCanvas = document.createElement("canvas");
   tempCanvas.width = 1080;
   tempCanvas.height = 1080;
 
-  for (const [roundKey, roundSubs] of Object.entries(subsByRound)) {
+  for (const [roundKey, roundSubs] of Object.entries(state.roomData?.submissions || {})) {
     for (const [authorId, meme] of Object.entries(roundSubs || {})) {
       const author = state.roomData?.players?.[authorId] || { name: "Joueur" };
       await renderMemeToCanvas(tempCanvas, meme.text, meme.photo);
@@ -666,10 +721,10 @@ async function renderPodium() {
       const filename = `sacre-meme-m${String(roundKey).padStart(2, "0")}-${author.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.png`;
 
       const item = document.createElement("div");
-      item.className = "gallery-card";
+      item.className = "export-card";
       item.innerHTML = `
         <img src="${dataUrl}" alt="${filename}" />
-        <a class="btn btn-chip" href="${dataUrl}" download="${filename}">TÉLÉCHARGER</a>
+        <a class="btn btn-ghost-dark" href="${dataUrl}" download="${filename}">TÉLÉCHARGER</a>
       `;
       gallery.appendChild(item);
     }
@@ -696,7 +751,7 @@ function bindEvents() {
     state.audio.muted = !state.audio.muted;
     $("btn-mute").textContent = state.audio.muted ? "SON OFF" : "SON ON";
     if (state.audio.muted) {
-      stopAllMusic();
+      stopAllMusicImmediate();
     } else {
       const prev = state.audio.currentPhase || "lobby";
       state.audio.currentPhase = null;
@@ -706,7 +761,7 @@ function bindEvents() {
 
   $("vol-music").addEventListener("input", (e) => {
     state.audio.musicVol = Number(e.target.value) / 100;
-    applyAudioVolumes();
+    applyMusicVolume();
   });
 
   $("vol-sfx").addEventListener("input", (e) => {
@@ -718,10 +773,7 @@ function bindEvents() {
   $("btn-back-home").addEventListener("click", () => showScreen("home"));
   $("btn-enter-lobby").addEventListener("click", enterLobby);
 
-  $("btn-copy-code").addEventListener("click", () => {
-    navigator.clipboard?.writeText(state.roomCode || "");
-  });
-
+  $("btn-copy-code").addEventListener("click", () => navigator.clipboard?.writeText(state.roomCode || ""));
   $("btn-start-game").addEventListener("click", () => startRound(1));
   $("btn-close-room").addEventListener("click", async () => {
     if (state.online) await remove(roomRef());
@@ -729,10 +781,7 @@ function bindEvents() {
     showScreen("home");
   });
 
-  $("meme-text").addEventListener("input", () => {
-    renderMemeToCanvas($("meme-canvas"), $("meme-text").value, state.roundPhoto);
-  });
-
+  $("meme-text").addEventListener("input", () => renderMemeToCanvas($("meme-canvas"), $("meme-text").value, state.roundPhoto));
   $("btn-reroll").addEventListener("click", rerollPhoto);
   $("btn-submit-meme").addEventListener("click", submitMeme);
 
@@ -757,7 +806,6 @@ function bindEvents() {
   });
 
   $("btn-next-round").addEventListener("click", advanceFromVote);
-
   $("btn-replay").addEventListener("click", async () => {
     if (state.online && state.isHost) {
       await update(roomRef("meta"), { phase: "lobby", round: 0, endsAt: 0 });
