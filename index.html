@@ -13,7 +13,6 @@
 <body>
   <div class="bg-drift" aria-hidden="true"></div>
 
-  <!-- Écran titre plein écran -->
   <div id="title-screen" class="title-screen" aria-modal="true" role="dialog">
     <img id="title-image" class="title-bg-img" src="assets/title.png" alt="Sacré Meme" />
     <div id="title-fallback" class="title-fallback hidden">
@@ -110,6 +109,9 @@
       </section>
 
       <section id="screen-ingame" class="screen hidden">
+        <div id="stage-fx" class="stage-fx hidden" aria-hidden="true">
+          <span id="stage-fx-text" class="stage-fx-text"></span>
+        </div>
         <div id="drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
 
         <div class="ingame-layout">
@@ -138,6 +140,7 @@
                 <input id="chat-input" class="input chat-input" type="text" maxlength="160" placeholder="Écrire un message..." />
                 <button class="btn btn-accent chat-send" type="submit">OK</button>
               </form>
+              <p id="chat-status" class="status-line"></p>
             </div>
           </aside>
 
