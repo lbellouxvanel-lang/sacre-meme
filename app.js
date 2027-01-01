@@ -5,6 +5,7 @@ import {
   ref,
   set,
   get,
+  push,
   update,
   remove,
   onValue,
@@ -21,29 +22,46 @@ const FIREBASE_CONFIG = {
   appId: "1:740437562021:web:f2c0a6af24b2cc5b14734c"
 };
 
+/**
+ * URLs MP3 directes (remplace par tes liens CDN/GitHub/Dropbox directs si besoin).
+ * Toute clé présente dans assets/manifest.json surcharge automatiquement ces valeurs.
+ */
+const AUDIO_URLS = {
+  music: {
+    lobby: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3",
+    round: {
+      type: "stream",
+      src: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3",
+      fallback: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3"
+    },
+    vote: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-3.mp3",
+    podium: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-4.mp3"
+  },
+  sfx: {
+    join: "https://actions.google.com/sounds/v1/cartoon/pop.ogg",
+    submit: "https://actions.google.com/sounds/v1/cartoon/clang_and_wobble.ogg",
+    reroll: "https://actions.google.com/sounds/v1/cartoon/wood_plank_flicks.ogg",
+    countdown: "https://actions.google.com/sounds/v1/alarms/beep_short.ogg",
+    voteLike: "https://actions.google.com/sounds/v1/cartoon/slide_whistle_to_drum_hit.ogg",
+    voteMid: "https://actions.google.com/sounds/v1/cartoon/cartoon_boing.ogg",
+    voteNtm: "https://actions.google.com/sounds/v1/cartoon/concussive_hit_guitar_boing.ogg",
+    podium: "https://actions.google.com/sounds/v1/alarms/bugle_tune.ogg"
+  }
+};
+
+const POINTS = {
+  like: 3,
+  mid: 1,
+  ntm: -1
+};
+
 const TOTAL_ROUNDS = 10;
 const ROUND_SECONDS = 90;
+const VOTE_SECONDS = 90;
 const MAX_REROLLS = 10;
 const CROSSFADE_MS = 900;
+const MAX_CHAT_MESSAGES = 60;
 const DEFAULT_AVATAR = "assets/avatars/01.webp";
-
-const FALLBACK_MUSIC = {
-  lobby: "audio/music/lobby.mp3",
-  round: "audio/music/lobby.mp3",
-  vote: "audio/music/vote.mp3",
-  podium: "audio/music/vote.mp3"
-};
-
-const FALLBACK_SFX = {
-  join: "audio/sfx/join.mp3",
-  submit: "audio/sfx/submit.mp3",
-  reroll: "audio/sfx/reroll.mp3",
-  countdown: "audio/sfx/countdown.mp3",
-  voteLike: "audio/sfx/vote-like.mp3",
-  voteMid: "audio/sfx/vote-mid.mp3",
-  voteNtm: "audio/sfx/vote-ntm.mp3",
-  podium: "audio/sfx/podium.mp3"
-};
 
 const state = {
   manifest: null,
@@ -59,11 +77,12 @@ const state = {
   rerollsLeft: MAX_REROLLS,
   lastRoundSeen: 0,
   submittedRound: 0,
-  voteIndex: 0,
   timerInterval: null,
+  voteTimerInterval: null,
   countdownPlayed: false,
-  transitioningToVoteRound: 0,
+  transitioningKey: "",
   renderSeq: { round: 0, vote: 0 },
+  inviteCodeFromUrl: "",
   audio: {
     muted: false,
     musicVol: 0.45,
@@ -86,7 +105,9 @@ function createMusicSlot() {
 const $ = (id) => document.getElementById(id);
 
 function encodeAssetUrl(path) {
-  return encodeURI(path || "");
+  if (!path) return "";
+  if (/^https?:\/\//i.test(path) || path.startsWith("data:")) return path;
+  return encodeURI(path);
 }
 
 function showScreen(name) {
@@ -141,14 +162,14 @@ function getMusicEntry(phase) {
   return (
     m?.audio?.music?.[phase] ??
     m?.music?.[phase] ??
-    FALLBACK_MUSIC[phase] ??
+    AUDIO_URLS.music[phase] ??
     null
   );
 }
 
 function getSfxSrc(key) {
   const m = state.manifest;
-  const val = m?.audio?.sfx?.[key] ?? m?.sfx?.[key] ?? FALLBACK_SFX[key] ?? null;
+  const val = m?.audio?.sfx?.[key] ?? m?.sfx?.[key] ?? AUDIO_URLS.sfx[key] ?? null;
   if (!val) return null;
   return typeof val === "string" ? val : val.src || null;
 }
@@ -200,7 +221,7 @@ function playSfx(key) {
   if (state.audio.muted) return;
   const src = getSfxSrc(key);
   if (!src) return;
-  const fallback = FALLBACK_SFX[key];
+  const fallback = AUDIO_URLS.sfx[key];
   const el = new Audio(encodeAssetUrl(src));
   el.volume = state.audio.sfxVol;
   if (fallback && fallback !== src) {
@@ -232,14 +253,10 @@ function setMusicPhase(phase, { force = false } = {}) {
   state.audio.activeSlot = nextName;
 
   const isStream = typeof entry === "object" && entry.type === "stream";
-  const primarySrc = isStream
-    ? entry.src
-    : encodeAssetUrl(typeof entry === "string" ? entry : entry.src);
-  const fallbackSrc = isStream
-    ? encodeAssetUrl(entry.fallback || FALLBACK_MUSIC.lobby)
-    : FALLBACK_MUSIC[phase]
-      ? encodeAssetUrl(FALLBACK_MUSIC[phase])
-      : null;
+  const primarySrc = encodeAssetUrl(typeof entry === "string" ? entry : entry.src);
+  const fallbackSrc = encodeAssetUrl(
+    (typeof entry === "object" && entry.fallback) || AUDIO_URLS.music.lobby
+  );
 
   nextSlot.isStream = isStream;
   nextSlot.el.loop = !isStream;
@@ -300,6 +317,21 @@ async function initFirebase() {
   } catch {
     state.uid = `local-${crypto.randomUUID().slice(0, 8)}`;
     state.online = false;
+  }
+}
+
+function getInviteUrl(code) {
+  const url = new URL(window.location.href);
+  url.searchParams.set("room", code);
+  return url.toString();
+}
+
+function readInviteCodeFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const code = (params.get("room") || "").trim().toUpperCase();
+  if (/^[A-Z0-9]{4}$/.test(code)) {
+    state.inviteCodeFromUrl = code;
+    $("join-code").value = code;
   }
 }
 
@@ -467,7 +499,11 @@ function renderAvatarGrid() {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `avatar-option ${state.profile.avatar === src ? "selected" : ""}`;
-    btn.innerHTML = `<img class="avatar-img" src="${encodeAssetUrl(src)}" alt="Avatar" />`;
+    const img = document.createElement("img");
+    img.className = "avatar-img";
+    img.src = encodeAssetUrl(src);
+    img.alt = "Avatar";
+    btn.appendChild(img);
     btn.addEventListener("click", () => {
       state.profile.avatar = src;
       renderAvatarGrid();
@@ -486,13 +522,28 @@ async function createRoom() {
   state.roomCode = code;
   state.isHost = true;
   if (state.online) {
-    await set(roomRef("meta"), { hostId: state.uid, phase: "lobby", round: 0, endsAt: 0 });
+    await set(roomRef("meta"), {
+      hostId: state.uid,
+      phase: "lobby",
+      round: 0,
+      endsAt: 0,
+      voteIndex: 0,
+      voteEndsAt: 0
+    });
   } else {
     state.roomData = {
-      meta: { hostId: state.uid, phase: "lobby", round: 0, endsAt: 0 },
+      meta: {
+        hostId: state.uid,
+        phase: "lobby",
+        round: 0,
+        endsAt: 0,
+        voteIndex: 0,
+        voteEndsAt: 0
+      },
       players: {},
       submissions: {},
-      votes: {}
+      votes: {},
+      chat: {}
     };
   }
   showScreen("profile");
@@ -502,13 +553,13 @@ async function joinRoom(code) {
   const clean = (code || "").trim().toUpperCase();
   if (clean.length !== 4) {
     $("home-status").textContent = "Code à 4 caractères requis.";
-    return;
+    return false;
   }
   if (state.online) {
     const snap = await get(ref(state.db, `rooms/${clean}/meta`));
     if (!snap.exists()) {
       $("home-status").textContent = "Salon introuvable.";
-      return;
+      return false;
     }
     state.isHost = snap.val().hostId === state.uid;
   } else {
@@ -517,6 +568,7 @@ async function joinRoom(code) {
   $("home-status").textContent = "";
   state.roomCode = clean;
   showScreen("profile");
+  return true;
 }
 
 async function enterLobby() {
@@ -566,6 +618,16 @@ function subscribeRoom() {
   });
 }
 
+function comparePlayers(a, b) {
+  const sa = a[1].score || 0;
+  const sb = b[1].score || 0;
+  if (sb !== sa) return sb - sa;
+  const la = a[1].likes || 0;
+  const lb = b[1].likes || 0;
+  if (lb !== la) return lb - la;
+  return (a[1].ntm || 0) - (b[1].ntm || 0);
+}
+
 function allPlayersSubmitted(data, roundNum) {
   const playerIds = Object.keys(data.players || {});
   if (!playerIds.length) return false;
@@ -573,17 +635,145 @@ function allPlayersSubmitted(data, roundNum) {
   return playerIds.every((pid) => Boolean(subs[pid]));
 }
 
+function getRoundSubmissionEntries(data, roundNum) {
+  return Object.entries(data.submissions?.[roundNum] || {});
+}
+
+function allEligibleVotedForTarget(data, roundNum, authorId) {
+  const eligibleIds = Object.keys(data.players || {}).filter((id) => id !== authorId);
+  if (!eligibleIds.length) return false;
+  const roundVotes = data.votes?.[roundNum] || {};
+  return eligibleIds.every((pid) => roundVotes[pid] && roundVotes[pid][authorId] !== undefined);
+}
+
+function renderLiveLeaderboard(data) {
+  const list = $("live-leaderboard");
+  list.innerHTML = "";
+  const meta = data.meta || {};
+  const phase = meta.phase || "lobby";
+  const roundNum = meta.round || 1;
+  const entries = getRoundSubmissionEntries(data, roundNum);
+  const currentAuthorId =
+    phase === "vote" && entries[meta.voteIndex || 0] ? entries[meta.voteIndex || 0][0] : null;
+  const roundVotes = data.votes?.[roundNum] || {};
+
+  const sorted = Object.entries(data.players || {}).sort(comparePlayers);
+  for (const [uid, p] of sorted) {
+    const li = document.createElement("li");
+    li.className = "live-rank-item";
+
+    const img = document.createElement("img");
+    img.className = "avatar-img";
+    img.src = encodeAssetUrl(p.avatar || DEFAULT_AVATAR);
+    img.alt = "";
+
+    const metaBox = document.createElement("div");
+    metaBox.className = "live-player-meta";
+
+    const nameEl = document.createElement("span");
+    nameEl.className = "live-player-name";
+    nameEl.textContent = p.name || "Joueur";
+    metaBox.appendChild(nameEl);
+
+    if (phase === "vote" && currentAuthorId) {
+      const badge = document.createElement("span");
+      if (uid === currentAuthorId) {
+        badge.className = "vote-state-badge vote-state--author";
+        badge.textContent = "AUTEUR";
+      } else {
+        const hasVoted = roundVotes[uid] && roundVotes[uid][currentAuthorId] !== undefined;
+        badge.className = `vote-state-badge ${hasVoted ? "vote-state--done" : "vote-state--wait"}`;
+        badge.textContent = hasVoted ? "A VOTÉ" : "EN ATTENTE";
+      }
+      metaBox.appendChild(badge);
+    } else if (phase === "round") {
+      const submitted = Boolean(data.submissions?.[roundNum]?.[uid]);
+      const badge = document.createElement("span");
+      badge.className = `vote-state-badge ${submitted ? "vote-state--done" : "vote-state--wait"}`;
+      badge.textContent = submitted ? "PRÊT" : "ÉCRIT...";
+      metaBox.appendChild(badge);
+    }
+
+    const scoreEl = document.createElement("span");
+    scoreEl.className = "live-score";
+    scoreEl.textContent = String(p.score || 0);
+
+    li.append(img, metaBox, scoreEl);
+    list.appendChild(li);
+  }
+}
+
+function renderChat(data) {
+  const list = $("chat-messages");
+  const msgs = Object.entries(data.chat || {})
+    .map(([id, m]) => ({ id, ...m }))
+    .sort((a, b) => (a.ts || 0) - (b.ts || 0))
+    .slice(-MAX_CHAT_MESSAGES);
+
+  list.innerHTML = "";
+  for (const m of msgs) {
+    const li = document.createElement("li");
+    li.className = "chat-msg";
+
+    const img = document.createElement("img");
+    img.className = "avatar-img";
+    img.src = encodeAssetUrl(m.avatar || DEFAULT_AVATAR);
+    img.alt = "";
+
+    const bodyWrap = document.createElement("div");
+    const authorEl = document.createElement("span");
+    authorEl.className = "chat-author";
+    authorEl.textContent = `${m.name || "Joueur"}:`;
+
+    const textEl = document.createElement("span");
+    textEl.className = "chat-body";
+    textEl.textContent = m.text || "";
+
+    bodyWrap.append(authorEl, textEl);
+    li.append(img, bodyWrap);
+    list.appendChild(li);
+  }
+  list.scrollTop = list.scrollHeight;
+}
+
+async function sendChatMessage(text) {
+  const clean = (text || "").trim().slice(0, 160);
+  if (!clean) return;
+  const payload = {
+    uid: state.uid,
+    name: state.profile.name || "Joueur",
+    avatar: state.profile.avatar || DEFAULT_AVATAR,
+    text: clean,
+    ts: Date.now()
+  };
+
+  if (state.online) {
+    await push(roomRef("chat"), payload);
+  } else {
+    state.roomData.chat = state.roomData.chat || {};
+    state.roomData.chat[`m-${Date.now()}-${Math.random()}`] = payload;
+    renderChat(state.roomData);
+  }
+}
+
 function syncRoomState(data) {
   const meta = data.meta || {};
   state.isHost = meta.hostId === state.uid;
   const players = data.players || {};
 
+  // Lobby player list
   const list = $("player-list");
   list.innerHTML = "";
   for (const [, p] of Object.entries(players)) {
     const li = document.createElement("li");
     li.className = "player-chip";
-    li.innerHTML = `<img class="avatar-img" src="${encodeAssetUrl(p.avatar || DEFAULT_AVATAR)}" alt="" /><span>${p.name}</span>`;
+    const img = document.createElement("img");
+    img.className = "avatar-img";
+    img.src = encodeAssetUrl(p.avatar || DEFAULT_AVATAR);
+    img.alt = "";
+    const span = document.createElement("span");
+    span.textContent = p.name || "Joueur";
+    li.append(img, span);
     list.appendChild(li);
   }
 
@@ -592,35 +782,66 @@ function syncRoomState(data) {
 
   const phase = meta.phase || "lobby";
   const roundNum = meta.round || 1;
+  const voteIndex = meta.voteIndex || 0;
 
+  renderLiveLeaderboard(data);
+  renderChat(data);
+
+  // Fin de manche anticipée si tout le monde a soumis
   if (phase === "round" && state.isHost && allPlayersSubmitted(data, roundNum)) {
-    if (state.transitioningToVoteRound !== roundNum) {
-      state.transitioningToVoteRound = roundNum;
+    const key = `to-vote-${roundNum}`;
+    if (state.transitioningKey !== key) {
+      state.transitioningKey = key;
       clearInterval(state.timerInterval);
       moveToVote(roundNum).catch(() => {
-        state.transitioningToVoteRound = 0;
+        state.transitioningKey = "";
       });
     }
     return;
   }
 
+  // Passage auto au mème suivant / manche suivante dès que tous les votants éligibles ont voté
+  if (phase === "vote" && state.isHost) {
+    const entries = getRoundSubmissionEntries(data, roundNum);
+    if (entries[voteIndex]) {
+      const currentAuthorId = entries[voteIndex][0];
+      if (allEligibleVotedForTarget(data, roundNum, currentAuthorId)) {
+        const key = `vote-next-${roundNum}-${voteIndex}`;
+        if (state.transitioningKey !== key) {
+          state.transitioningKey = key;
+          advanceVoteStep(roundNum, voteIndex, entries.length).catch(() => {
+            state.transitioningKey = "";
+          });
+        }
+        return;
+      }
+    }
+  }
+
   if (phase === "lobby") {
-    state.transitioningToVoteRound = 0;
+    state.transitioningKey = "";
     clearInterval(state.timerInterval);
+    clearInterval(state.voteTimerInterval);
     setMusicPhase("lobby");
     showScreen("lobby");
   } else if (phase === "round") {
+    clearInterval(state.voteTimerInterval);
     setMusicPhase("round");
+    $("view-round").classList.remove("hidden");
+    $("view-vote").classList.add("hidden");
+    showScreen("ingame");
     setupRound(roundNum, meta.endsAt || Date.now() + ROUND_SECONDS * 1000);
-    showScreen("round");
   } else if (phase === "vote") {
-    state.transitioningToVoteRound = 0;
-    setMusicPhase("vote");
-    setupVote(roundNum);
-    showScreen("vote");
-  } else if (phase === "podium") {
-    state.transitioningToVoteRound = 0;
     clearInterval(state.timerInterval);
+    setMusicPhase("vote");
+    $("view-round").classList.add("hidden");
+    $("view-vote").classList.remove("hidden");
+    showScreen("ingame");
+    setupVote(roundNum, voteIndex, meta.voteEndsAt || Date.now() + VOTE_SECONDS * 1000);
+  } else if (phase === "podium") {
+    state.transitioningKey = "";
+    clearInterval(state.timerInterval);
+    clearInterval(state.voteTimerInterval);
     setMusicPhase("podium");
     playSfx("podium");
     renderPodium();
@@ -629,12 +850,25 @@ function syncRoomState(data) {
 }
 
 async function startRound(roundNum) {
-  state.transitioningToVoteRound = 0;
+  state.transitioningKey = "";
   const endsAt = Date.now() + ROUND_SECONDS * 1000;
   if (state.online) {
-    await update(roomRef("meta"), { phase: "round", round: roundNum, endsAt });
+    await update(roomRef("meta"), {
+      phase: "round",
+      round: roundNum,
+      endsAt,
+      voteIndex: 0,
+      voteEndsAt: 0
+    });
   } else {
-    state.roomData.meta = { ...state.roomData.meta, phase: "round", round: roundNum, endsAt };
+    state.roomData.meta = {
+      ...state.roomData.meta,
+      phase: "round",
+      round: roundNum,
+      endsAt,
+      voteIndex: 0,
+      voteEndsAt: 0
+    };
     syncRoomState(state.roomData);
   }
 }
@@ -652,8 +886,7 @@ function setupRound(roundNum, endsAt) {
     $("round-status").textContent = "";
   }
 
-  const alreadySubmitted = state.submittedRound === roundNum;
-  $("btn-submit-meme").disabled = alreadySubmitted;
+  $("btn-submit-meme").disabled = state.submittedRound === roundNum;
   $("round-label").textContent = `MANCHE ${roundNum} / ${TOTAL_ROUNDS}`;
   $("reroll-counter").textContent = `RELANCES ${state.rerollsLeft}/${MAX_REROLLS}`;
   renderMemeToCanvas($("meme-canvas"), $("meme-text").value, state.roundPhoto, "round");
@@ -671,8 +904,9 @@ function setupRound(roundNum, endsAt) {
     if (rem === 0) {
       clearInterval(state.timerInterval);
       clock.classList.remove("hud-clock--urgent");
-      if (state.isHost && state.transitioningToVoteRound !== roundNum) {
-        state.transitioningToVoteRound = roundNum;
+      const key = `to-vote-${roundNum}`;
+      if (state.isHost && state.transitioningKey !== key) {
+        state.transitioningKey = key;
         await moveToVote(roundNum);
       }
     }
@@ -717,31 +951,58 @@ async function submitMeme() {
   $("btn-submit-meme").disabled = true;
   $("round-status").textContent = "Mème validé.";
 
-  if (!state.online && state.isHost && state.roomData && allPlayersSubmitted(state.roomData, round)) {
-    clearInterval(state.timerInterval);
-    await moveToVote(round);
-  }
-}
-
-async function moveToVote(roundNum) {
-  state.voteIndex = 0;
-  if (state.online) {
-    await update(roomRef("meta"), { phase: "vote", round: roundNum });
-  } else {
-    state.roomData.meta.phase = "vote";
+  if (!state.online) {
     syncRoomState(state.roomData);
   }
 }
 
-function setupVote(roundNum) {
-  clearInterval(state.timerInterval);
-  const subs = state.roomData?.submissions?.[roundNum] || {};
-  const entries = Object.entries(subs);
-  if (state.voteIndex >= entries.length) state.voteIndex = 0;
+async function moveToVote(roundNum) {
+  const voteEndsAt = Date.now() + VOTE_SECONDS * 1000;
+  if (state.online) {
+    await update(roomRef("meta"), {
+      phase: "vote",
+      round: roundNum,
+      voteIndex: 0,
+      voteEndsAt
+    });
+  } else {
+    state.roomData.meta = {
+      ...state.roomData.meta,
+      phase: "vote",
+      round: roundNum,
+      voteIndex: 0,
+      voteEndsAt
+    };
+    syncRoomState(state.roomData);
+  }
+}
+
+function setupVote(roundNum, voteIndex, voteEndsAt) {
+  const entries = getRoundSubmissionEntries(state.roomData, roundNum);
+  const safeIndex = Math.min(Math.max(0, voteIndex), Math.max(0, entries.length - 1));
 
   $("vote-round-label").textContent = `VOTE — MANCHE ${roundNum} / ${TOTAL_ROUNDS}`;
-  $("vote-progress").textContent = `${entries.length ? state.voteIndex + 1 : 0} / ${entries.length}`;
+  $("vote-progress").textContent = `${entries.length ? safeIndex + 1 : 0} / ${entries.length}`;
   $("btn-next-round").classList.toggle("hidden", !state.isHost);
+
+  clearInterval(state.voteTimerInterval);
+  const clock = $("vote-timer");
+  const updateVoteClock = async () => {
+    const rem = Math.max(0, Math.ceil((voteEndsAt - Date.now()) / 1000));
+    clock.textContent = `${rem}s`;
+    clock.classList.toggle("hud-clock--urgent", rem <= 10 && rem > 0);
+    if (rem === 0) {
+      clearInterval(state.voteTimerInterval);
+      clock.classList.remove("hud-clock--urgent");
+      const key = `vote-timeout-${roundNum}`;
+      if (state.isHost && state.transitioningKey !== key) {
+        state.transitioningKey = key;
+        await advanceFromVote();
+      }
+    }
+  };
+  updateVoteClock();
+  state.voteTimerInterval = window.setInterval(updateVoteClock, 250);
 
   if (!entries.length) {
     $("vote-author").textContent = "Aucun mème soumis.";
@@ -751,37 +1012,76 @@ function setupVote(roundNum) {
     return;
   }
 
-  const [authorId, meme] = entries[state.voteIndex];
+  const [authorId, meme] = entries[safeIndex];
   const author = state.roomData?.players?.[authorId] || { name: "Joueur", avatar: DEFAULT_AVATAR };
-  $("vote-author").innerHTML = `<img class="avatar-img" src="${encodeAssetUrl(author.avatar || DEFAULT_AVATAR)}" alt="" /><span>${author.name}</span>`;
+
+  const authorBox = $("vote-author");
+  authorBox.innerHTML = "";
+  const img = document.createElement("img");
+  img.className = "avatar-img";
+  img.src = encodeAssetUrl(author.avatar || DEFAULT_AVATAR);
+  img.alt = "";
+  const span = document.createElement("span");
+  span.textContent = author.name || "Joueur";
+  authorBox.append(img, span);
+
   renderMemeToCanvas($("vote-canvas"), meme.text, meme.photo, "vote");
 
   const isSelf = authorId === state.uid;
-  $("btn-vote-like").disabled = isSelf;
-  $("btn-vote-mid").disabled = isSelf;
-  $("btn-vote-ntm").disabled = isSelf;
-  $("vote-status").textContent = isSelf ? "Vote interdit sur ton propre mème." : "";
+  const alreadyVoted =
+    state.roomData?.votes?.[roundNum]?.[state.uid]?.[authorId] !== undefined;
+
+  $("btn-vote-like").disabled = isSelf || alreadyVoted;
+  $("btn-vote-mid").disabled = isSelf || alreadyVoted;
+  $("btn-vote-ntm").disabled = isSelf || alreadyVoted;
+  $("vote-status").textContent = isSelf
+    ? "Tu ne peux pas voter pour ton propre mème."
+    : alreadyVoted
+      ? "Vote enregistré, en attente des autres..."
+      : "";
 }
 
 async function castVote(value, sfxKey) {
-  const round = state.roomData?.meta?.round || 1;
-  const entries = Object.entries(state.roomData?.submissions?.[round] || {});
+  const meta = state.roomData?.meta || {};
+  const round = meta.round || 1;
+  const entries = getRoundSubmissionEntries(state.roomData, round);
   if (!entries.length) return;
-  const [targetId] = entries[state.voteIndex];
-  if (targetId === state.uid) return;
+  const [targetId] = entries[meta.voteIndex || 0] || [];
+  if (!targetId || targetId === state.uid) return;
 
   if (state.online) {
     await set(roomRef(`votes/${round}/${state.uid}/${targetId}`), value);
+    await recomputeScores();
   } else {
     state.roomData.votes[round] = state.roomData.votes[round] || {};
     state.roomData.votes[round][state.uid] = state.roomData.votes[round][state.uid] || {};
     state.roomData.votes[round][state.uid][targetId] = value;
+    await recomputeScores();
+    syncRoomState(state.roomData);
   }
   playSfx(sfxKey);
+  $("btn-vote-like").disabled = true;
+  $("btn-vote-mid").disabled = true;
+  $("btn-vote-ntm").disabled = true;
   $("vote-status").textContent = "Vote enregistré.";
 }
 
+async function advanceVoteStep(roundNum, currentIndex, totalEntries) {
+  await recomputeScores();
+  if (currentIndex + 1 < totalEntries) {
+    if (state.online) {
+      await update(roomRef("meta"), { voteIndex: currentIndex + 1 });
+    } else {
+      state.roomData.meta.voteIndex = currentIndex + 1;
+      syncRoomState(state.roomData);
+    }
+  } else {
+    await advanceFromVote();
+  }
+}
+
 async function advanceFromVote() {
+  clearInterval(state.voteTimerInterval);
   const round = state.roomData?.meta?.round || 1;
   await recomputeScores();
   if (round < TOTAL_ROUNDS) {
@@ -797,15 +1097,17 @@ async function advanceFromVote() {
 async function recomputeScores() {
   const players = state.roomData?.players || {};
   const totals = {};
-  for (const id of Object.keys(players)) totals[id] = { score: 0, likes: 0, ntm: 0 };
+  for (const id of Object.keys(players)) {
+    totals[id] = { score: 0, likes: 0, ntm: 0 };
+  }
 
   for (const roundVotes of Object.values(state.roomData?.votes || {})) {
     for (const targets of Object.values(roundVotes || {})) {
       for (const [targetId, val] of Object.entries(targets || {})) {
         if (!totals[targetId]) continue;
-        totals[targetId].score += val;
-        if (val === 1) totals[targetId].likes += 1;
-        if (val === -1) totals[targetId].ntm += 1;
+        totals[targetId].score += Number(val) || 0;
+        if (val === POINTS.like) totals[targetId].likes += 1;
+        if (val === POINTS.ntm) totals[targetId].ntm += 1;
       }
     }
   }
@@ -825,12 +1127,6 @@ async function recomputeScores() {
   }
 }
 
-function comparePlayers(a, b) {
-  if (b[1].score !== a[1].score) return b[1].score - a[1].score;
-  if (b[1].likes !== a[1].likes) return b[1].likes - a[1].likes;
-  return a[1].ntm - b[1].ntm;
-}
-
 async function renderPodium() {
   const players = Object.entries(state.roomData?.players || {}).sort(comparePlayers);
   const top3 = $("podium-top3");
@@ -839,12 +1135,26 @@ async function renderPodium() {
     const div = document.createElement("div");
     div.className = `podium-tile ${idx === 0 ? "rank-1" : ""}`;
     div.style.animationDelay = `${idx * 90}ms`;
-    div.innerHTML = `
-      <div class="hud-pill">#${idx + 1}</div>
-      <img class="avatar-img" style="width:74px;height:74px;margin:12px auto;" src="${encodeAssetUrl(p.avatar || DEFAULT_AVATAR)}" alt="" />
-      <div><strong>${p.name}</strong></div>
-      <div>${p.score} pts (${p.likes} likes / ${p.ntm} ntm)</div>
-    `;
+
+    const badge = document.createElement("div");
+    badge.className = "hud-pill";
+    badge.textContent = `#${idx + 1}`;
+
+    const img = document.createElement("img");
+    img.className = "avatar-img";
+    img.style.cssText = "width:74px;height:74px;margin:12px auto;";
+    img.src = encodeAssetUrl(p.avatar || DEFAULT_AVATAR);
+    img.alt = "";
+
+    const name = document.createElement("div");
+    const strong = document.createElement("strong");
+    strong.textContent = p.name || "Joueur";
+    name.appendChild(strong);
+
+    const score = document.createElement("div");
+    score.textContent = `${p.score || 0} pts (${p.likes || 0} likes / ${p.ntm || 0} ntm)`;
+
+    div.append(badge, img, name, score);
     top3.appendChild(div);
   });
 
@@ -852,7 +1162,7 @@ async function renderPodium() {
   lb.innerHTML = "";
   for (const [, p] of players) {
     const li = document.createElement("li");
-    li.textContent = `${p.name} — ${p.score} pts`;
+    li.textContent = `${p.name || "Joueur"} — ${p.score || 0} pts`;
     lb.appendChild(li);
   }
 
@@ -867,21 +1177,28 @@ async function renderPodium() {
       const author = state.roomData?.players?.[authorId] || { name: "Joueur" };
       await renderMemeToCanvas(tempCanvas, meme.text, meme.photo);
       const dataUrl = tempCanvas.toDataURL("image/png");
-      const slug = author.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "joueur";
+      const slug = (author.name || "joueur").toLowerCase().replace(/[^a-z0-9]+/g, "-") || "joueur";
       const filename = `sacre-meme-m${String(roundKey).padStart(2, "0")}-${slug}.png`;
 
       const item = document.createElement("div");
       item.className = "export-card";
-      item.innerHTML = `
-        <img src="${dataUrl}" alt="${filename}" />
-        <a class="btn btn-outline" href="${dataUrl}" download="${filename}">TÉLÉCHARGER</a>
-      `;
+      const img = document.createElement("img");
+      img.src = dataUrl;
+      img.alt = filename;
+      const link = document.createElement("a");
+      link.className = "btn btn-outline";
+      link.href = dataUrl;
+      link.download = filename;
+      link.textContent = "TÉLÉCHARGER";
+      item.append(img, link);
       gallery.appendChild(item);
     }
   }
 }
 
 function bindEvents() {
+  readInviteCodeFromUrl();
+
   $("btn-play").addEventListener("click", async () => {
     $("btn-play").disabled = true;
     $("title-status").textContent = "Chargement...";
@@ -895,8 +1212,14 @@ function bindEvents() {
     await initFirebase();
     $("title-screen").classList.add("hidden");
     $("app").classList.remove("hidden");
-    showScreen("home");
     setMusicPhase("lobby", { force: true });
+
+    if (state.inviteCodeFromUrl) {
+      const joined = await joinRoom(state.inviteCodeFromUrl);
+      if (!joined) showScreen("home");
+    } else {
+      showScreen("home");
+    }
   });
 
   $("btn-mute").addEventListener("click", () => {
@@ -928,7 +1251,29 @@ function bindEvents() {
   $("btn-back-home").addEventListener("click", () => showScreen("home"));
   $("btn-enter-lobby").addEventListener("click", enterLobby);
 
-  $("btn-copy-code").addEventListener("click", () => navigator.clipboard?.writeText(state.roomCode || ""));
+  $("btn-copy-code").addEventListener("click", async () => {
+    await navigator.clipboard?.writeText(state.roomCode || "");
+    $("lobby-status").textContent = "Code copié.";
+  });
+
+  $("btn-share-link").addEventListener("click", async () => {
+    const inviteUrl = getInviteUrl(state.roomCode || "");
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: "Sacré Meme",
+          text: `Rejoins mon salon ${state.roomCode} sur Sacré Meme`,
+          url: inviteUrl
+        });
+        return;
+      } catch {
+        // Repli copie presse-papiers
+      }
+    }
+    await navigator.clipboard?.writeText(inviteUrl);
+    $("lobby-status").textContent = "Lien d'invitation copié.";
+  });
+
   $("btn-start-game").addEventListener("click", () => startRound(1));
 
   $("btn-close-room").addEventListener("click", async () => {
@@ -937,6 +1282,7 @@ function bindEvents() {
       state.roomUnsub = null;
     }
     clearInterval(state.timerInterval);
+    clearInterval(state.voteTimerInterval);
     if (state.online && state.roomCode) {
       await remove(roomRef()).catch(() => {});
     }
@@ -952,29 +1298,31 @@ function bindEvents() {
   $("btn-reroll").addEventListener("click", rerollPhoto);
   $("btn-submit-meme").addEventListener("click", submitMeme);
 
-  $("btn-vote-like").addEventListener("click", () => castVote(1, "voteLike"));
-  $("btn-vote-mid").addEventListener("click", () => castVote(0, "voteMid"));
-  $("btn-vote-ntm").addEventListener("click", () => castVote(-1, "voteNtm"));
-
-  const cycleVote = (delta) => {
-    const subs = state.roomData?.submissions?.[state.roomData?.meta?.round || 1] || {};
-    const len = Object.keys(subs).length;
-    if (!len) return;
-    state.voteIndex = (state.voteIndex + delta + len) % len;
-    setupVote(state.roomData.meta.round || 1);
-  };
-
-  $("btn-vote-prev").addEventListener("click", () => cycleVote(-1));
-  $("btn-vote-next").addEventListener("click", () => cycleVote(1));
+  $("btn-vote-like").addEventListener("click", () => castVote(POINTS.like, "voteLike"));
+  $("btn-vote-mid").addEventListener("click", () => castVote(POINTS.mid, "voteMid"));
+  $("btn-vote-ntm").addEventListener("click", () => castVote(POINTS.ntm, "voteNtm"));
   $("btn-next-round").addEventListener("click", advanceFromVote);
+
+  $("chat-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = $("chat-input");
+    const val = input.value;
+    input.value = "";
+    await sendChatMessage(val);
+  });
 
   $("btn-replay").addEventListener("click", async () => {
     state.lastRoundSeen = 0;
     state.submittedRound = 0;
-    state.voteIndex = 0;
-    state.transitioningToVoteRound = 0;
+    state.transitioningKey = "";
     if (state.online && state.isHost) {
-      await update(roomRef("meta"), { phase: "lobby", round: 0, endsAt: 0 });
+      await update(roomRef("meta"), {
+        phase: "lobby",
+        round: 0,
+        endsAt: 0,
+        voteIndex: 0,
+        voteEndsAt: 0
+      });
     } else {
       showScreen("lobby");
     }
