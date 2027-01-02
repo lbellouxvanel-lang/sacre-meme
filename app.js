@@ -51,12 +51,14 @@ const ROUND_SECONDS = 90;
 const VOTE_SECONDS = 90;
 const REVEAL_SECONDS = 4.5;
 const RECONNECT_GRACE_MS = 25000;
+const HEARTBEAT_MS = 22000;
 const ROOM_IDLE_TTL_MS = 1000 * 60 * 60 * 6;
 const MAX_REROLLS = 10;
 const CROSSFADE_MS = 900;
 const MAX_CHAT_MESSAGES = 60;
 const CHAT_COOLDOWN_MS = 900;
 const REACTION_COOLDOWN_MS = 600;
+const MAX_RTDB_PHOTO_CHARS = 350000;
 const DEFAULT_AVATAR = "assets/avatars/01.webp";
 
 const TRASH_TITLES = [
@@ -69,19 +71,24 @@ const TRASH_TITLES = [
 ];
 
 const state = {
-  manifest: null,
+  manifest: { photos: [], avatars: [] },
+  catalogHashes: new Set(),
   uid: null,
   roomCode: null,
   isHost: false,
   online: false,
   db: null,
+  catalogUnsub: null,
   roomUnsubs: [],
   roomData: { meta: {}, players: {}, kicked: {}, submissions: {}, votes: {}, chat: {}, reactions: {} },
-  profile: { name: "", avatar: DEFAULT_AVATAR },
+  voteHistory: {},
+  profile: { name: "", avatar: DEFAULT_AVATAR, spectatorFromRound: 0 },
   roundPhoto: null,
   rerollsLeft: MAX_REROLLS,
   lastRoundSeen: 0,
   lastVoteKeySeen: "",
+  lastStageSig: "",
+  lastPlayersSig: "",
   gameStartFxPlayed: false,
   submittedRound: 0,
   timerInterval: null,
@@ -126,13 +133,19 @@ function encodeAssetUrl(path) {
   return encodeURI(path);
 }
 
+function hashString(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i += 2) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
 function setConnBadge(text, warn = false) {
   const el = $("conn-badge");
   if (!el) return;
-  if (!text) {
-    el.classList.add("hidden");
-    return;
-  }
+  if (!text) { el.classList.add("hidden"); return; }
   el.textContent = text;
   el.classList.toggle("conn-chip--warn", warn);
   el.classList.remove("hidden");
@@ -199,11 +212,7 @@ function setTitleImageWithFallback(candidates) {
   const list = [...new Set((candidates || []).filter(Boolean))];
   let idx = 0;
   const tryNext = () => {
-    if (idx >= list.length) {
-      img.classList.add("hidden");
-      fallback.classList.remove("hidden");
-      return;
-    }
+    if (idx >= list.length) { img.classList.add("hidden"); fallback.classList.remove("hidden"); return; }
     const candidate = list[idx++];
     img.onload = () => { fallback.classList.add("hidden"); img.classList.remove("hidden"); };
     img.onerror = tryNext;
@@ -215,8 +224,93 @@ function setTitleImageWithFallback(candidates) {
 async function loadManifest() {
   const res = await fetch("assets/manifest.json", { cache: "no-store" });
   if (!res.ok) throw new Error("Manifest introuvable");
-  state.manifest = await res.json();
+  const loaded = await res.json();
+  state.manifest = {
+    ...loaded,
+    photos: [...new Set(loaded.photos || [])],
+    avatars: loaded.avatars || []
+  };
+  for (const p of state.manifest.photos) state.catalogHashes.add(hashString(p));
   setTitleImageWithFallback([state.manifest.titleImage, "assets/title.png", "assets/title.webp"]);
+}
+
+function subscribeCatalogPhotos() {
+  if (!state.online || !state.db || state.catalogUnsub) return;
+  state.catalogUnsub = onValue(ref(state.db, "catalog/photos"), (snap) => {
+    const val = snap.val() || {};
+    const list = state.manifest?.photos || [];
+    for (const item of Object.values(val)) {
+      if (!item?.src) continue;
+      const h = item.hash || hashString(item.src);
+      if (!state.catalogHashes.has(h)) {
+        state.catalogHashes.add(h);
+        list.push(item.src);
+      }
+    }
+    state.manifest.photos = list;
+  }, () => {});
+}
+
+function compressFileToDataUrl(file, maxSide = 720, quality = 0.72) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", quality));
+      };
+      img.onerror = () => reject(new Error("Image invalide"));
+      img.src = String(reader.result || "");
+    };
+    reader.onerror = () => reject(new Error("Lecture impossible"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function addPhotosToProject(fileList) {
+  const files = [...(fileList || [])].slice(0, 6);
+  if (!files.length) return;
+  const statusEl = $("photo-upload-status");
+  let added = 0;
+
+  for (const file of files) {
+    if (!file.type.startsWith("image/")) continue;
+    try {
+      const dataUrl = await compressFileToDataUrl(file);
+      if (dataUrl.length > MAX_RTDB_PHOTO_CHARS) {
+        statusEl.textContent = `${file.name} trop lourd même compressé.`;
+        continue;
+      }
+      const h = hashString(dataUrl);
+      if (state.catalogHashes.has(h)) continue;
+      state.catalogHashes.add(h);
+
+      if (state.online && state.db) {
+        await push(ref(state.db, "catalog/photos"), {
+          src: dataUrl,
+          hash: h,
+          addedBy: state.uid || "local",
+          createdAt: Date.now()
+        });
+      }
+      state.manifest.photos.push(dataUrl);
+      added += 1;
+    } catch (err) {
+      statusEl.textContent = `Échec import (${err?.code || err?.message || "erreur"}).`;
+    }
+  }
+
+  if (added > 0) {
+    statusEl.textContent = `${added} photo(s) ajoutée(s) au projet.`;
+    if (!state.roundPhoto) state.roundPhoto = pickRandomPhoto();
+    renderMemeToCanvas($("meme-canvas"), $("meme-text").value, state.roundPhoto, "round");
+  }
 }
 
 function getMusicEntry(phase) {
@@ -356,6 +450,7 @@ async function initFirebase() {
     state.db = getDatabase(app);
     state.online = true;
     setConnBadge("EN LIGNE", false);
+    subscribeCatalogPhotos();
     logDiag("auth ok", state.uid);
   } catch (err) {
     state.uid = `local-${crypto.randomUUID().slice(0, 8)}`;
@@ -481,7 +576,14 @@ async function renderMemeToCanvas(canvas, text, photoPath, seqKey = null) {
     const img = await loadImage(photoPath);
     if (seqKey && token !== state.renderSeq[seqKey]) return;
     if (img) ctx.drawImage(img, 0, topHeight, size, photoHeight);
-    else { ctx.fillStyle = "#e7e4dc"; ctx.fillRect(0, topHeight, size, photoHeight); }
+    else {
+      ctx.fillStyle = "#23103A";
+      ctx.fillRect(0, topHeight, size, photoHeight);
+      ctx.fillStyle = "#F2B01E";
+      ctx.font = '800 42px "Big Shoulders Display", Impact, sans-serif';
+      ctx.textAlign = "center";
+      ctx.fillText("IMAGE INDISPONIBLE — RELIQUE", size / 2, topHeight + photoHeight / 2);
+    }
   }
   ctx.fillStyle = "#0c0d10";
   ctx.fillRect(0, topHeight - 3, size, 3);
@@ -571,6 +673,7 @@ async function joinRoom(code) {
       const snap = await get(ref(state.db, `rooms/${clean}/meta`));
       if (!snap.exists()) { $("home-status").textContent = "Salon introuvable."; return false; }
       const meta = snap.val();
+      if (meta.phase === "archived") { $("home-status").textContent = "Salon archivé."; return false; }
       if (meta.updatedAt && Date.now() - meta.updatedAt > ROOM_IDLE_TTL_MS) {
         $("home-status").textContent = "Salon expiré.";
         return false;
@@ -597,14 +700,11 @@ function startHeartbeat() {
   clearInterval(state.heartbeatInterval);
   if (!state.online || !state.roomCode) return;
   state.heartbeatInterval = window.setInterval(async () => {
-    if (!state.online || !state.roomCode) return;
+    if (!state.online || !state.roomCode || document.hidden) return;
     try {
-      await update(roomRef(`players/${state.uid}`), {
-        lastSeen: Date.now(),
-        disconnectedAt: null
-      });
+      await update(roomRef(`players/${state.uid}`), { lastSeen: Date.now(), disconnectedAt: null });
     } catch {}
-  }, 8000);
+  }, HEARTBEAT_MS);
 }
 
 async function enterLobby() {
@@ -616,6 +716,11 @@ async function enterLobby() {
   $("lobby-mode").textContent = state.online ? "En ligne" : "Mode démo local";
 
   if (state.online) {
+    const metaSnap = await get(roomRef("meta"));
+    const meta = metaSnap.val() || {};
+    const spectatorFromRound = (meta.phase && meta.phase !== "lobby") ? (meta.round || 1) : 0;
+    state.profile.spectatorFromRound = spectatorFromRound;
+
     const pRef = roomRef(`players/${state.uid}`);
     const existing = (await get(pRef)).val() || {};
     await set(pRef, {
@@ -624,6 +729,8 @@ async function enterLobby() {
       score: existing.score || 0,
       likes: existing.likes || 0,
       ntm: existing.ntm || 0,
+      joinedAt: existing.joinedAt || Date.now(),
+      spectatorFromRound: existing.spectatorFromRound ?? spectatorFromRound,
       lastSeen: Date.now(),
       disconnectedAt: null
     });
@@ -633,7 +740,7 @@ async function enterLobby() {
     startHeartbeat();
   } else {
     state.roomData.players[state.uid] = {
-      name: state.profile.name, avatar: state.profile.avatar, score: 0, likes: 0, ntm: 0, lastSeen: Date.now()
+      name: state.profile.name, avatar: state.profile.avatar, score: 0, likes: 0, ntm: 0, joinedAt: Date.now(), spectatorFromRound: 0, lastSeen: Date.now()
     };
     playSfx("join");
     syncRoomState();
@@ -658,14 +765,8 @@ function subscribeRoom() {
   };
 
   state.roomUnsubs.push(
-    onValue(roomRef("meta"), (snap) => {
-      state.roomData.meta = snap.val() || {};
-      syncRoomState();
-    }, onErr("meta")),
-    onValue(roomRef("players"), (snap) => {
-      state.roomData.players = snap.val() || {};
-      syncRoomState();
-    }, onErr("players")),
+    onValue(roomRef("meta"), (snap) => { state.roomData.meta = snap.val() || {}; syncRoomState(); }, onErr("meta")),
+    onValue(roomRef("players"), (snap) => { state.roomData.players = snap.val() || {}; syncRoomState(); }, onErr("players")),
     onValue(roomRef(`kicked/${state.uid}`), (snap) => {
       if (snap.val()) {
         clearRoomSubscriptions();
@@ -676,22 +777,10 @@ function subscribeRoom() {
         showScreen("home");
       }
     }, onErr("kicked")),
-    onValue(roomRef("submissions"), (snap) => {
-      state.roomData.submissions = snap.val() || {};
-      syncRoomState();
-    }, onErr("submissions")),
-    onValue(roomRef("votes"), (snap) => {
-      state.roomData.votes = snap.val() || {};
-      syncRoomState();
-    }, onErr("votes")),
-    onValue(roomRef("chat"), (snap) => {
-      state.roomData.chat = snap.val() || {};
-      renderChatFeed();
-    }, onErr("chat")),
-    onValue(roomRef("reactions"), (snap) => {
-      state.roomData.reactions = snap.val() || {};
-      renderChatFeed();
-    }, onErr("reactions")),
+    onValue(roomRef("submissions"), (snap) => { state.roomData.submissions = snap.val() || {}; syncRoomState(); }, onErr("submissions")),
+    onValue(roomRef("votes"), (snap) => { state.roomData.votes = snap.val() || {}; syncRoomState(); }, onErr("votes")),
+    onValue(roomRef("chat"), (snap) => { state.roomData.chat = snap.val() || {}; renderChatFeed(); }, onErr("chat")),
+    onValue(roomRef("reactions"), (snap) => { state.roomData.reactions = snap.val() || {}; renderChatFeed(); }, onErr("reactions")),
     onValue(ref(state.db, ".info/connected"), (snap) => {
       const ok = Boolean(snap.val());
       setConnBadge(ok ? "EN LIGNE" : "RECONNEXION...", !ok);
@@ -700,16 +789,22 @@ function subscribeRoom() {
 }
 
 function isPlayerStale(p) {
-  if (!p) return true;
-  if (p.disconnectedAt && Date.now() - p.disconnectedAt > RECONNECT_GRACE_MS) return true;
-  if (p.disconnectedAt) return true;
-  return false;
+  return Boolean(p?.disconnectedAt);
 }
 
-function getActivePlayerIds(data) {
+function isSpectator(p, roundNum) {
+  return Boolean(p?.spectatorFromRound && roundNum > 0 && p.spectatorFromRound >= roundNum);
+}
+
+function getActivePlayerIds(data, roundNum = null) {
   const players = data.players || {};
+  const r = roundNum ?? (data.meta?.round || 1);
   return Object.entries(players)
-    .filter(([, p]) => !(p?.disconnectedAt && Date.now() - p.disconnectedAt > RECONNECT_GRACE_MS))
+    .filter(([, p]) => {
+      if (p?.disconnectedAt && Date.now() - p.disconnectedAt > RECONNECT_GRACE_MS) return false;
+      if (isSpectator(p, r)) return false;
+      return true;
+    })
     .map(([id]) => id);
 }
 
@@ -722,7 +817,7 @@ function comparePlayers(a, b) {
 }
 
 function allPlayersSubmitted(data, roundNum) {
-  const playerIds = getActivePlayerIds(data);
+  const playerIds = getActivePlayerIds(data, roundNum);
   if (!playerIds.length) return false;
   const subs = data.submissions?.[roundNum] || {};
   return playerIds.every((pid) => Boolean(subs[pid]));
@@ -740,8 +835,8 @@ function hasVotedForTarget(roundVotes, voterId, targetId) {
 }
 
 function allEligibleVotedForTarget(data, roundNum, authorId) {
-  const eligibleIds = getActivePlayerIds(data).filter((id) => id !== authorId);
-  if (!eligibleIds.length) return false;
+  const eligibleIds = getActivePlayerIds(data, roundNum).filter((id) => id !== authorId);
+  if (!eligibleIds.length) return true;
   const roundVotes = data.votes?.[roundNum] || {};
   return eligibleIds.every((pid) => hasVotedForTarget(roundVotes, pid, authorId));
 }
@@ -756,7 +851,6 @@ function verdictMeta(val) {
 function renderLiveLeaderboard(data) {
   const list = $("live-leaderboard");
   if (!list) return;
-  list.innerHTML = "";
   const meta = data.meta || {};
   const phase = meta.phase || "lobby";
   const roundNum = meta.round || 1;
@@ -764,8 +858,21 @@ function renderLiveLeaderboard(data) {
   const currentAuthorId = (phase === "vote" || phase === "reveal") && entries[meta.voteIndex || 0]
     ? entries[meta.voteIndex || 0][0] : null;
   const roundVotes = data.votes?.[roundNum] || {};
+  const players = data.players || {};
 
-  for (const [uid, p] of Object.entries(data.players || {}).sort(comparePlayers)) {
+  const sig = JSON.stringify(
+    Object.entries(players).sort(comparePlayers).map(([uid, p]) => [
+      uid, p.name, p.avatar, p.score || 0, Boolean(p.disconnectedAt), isSpectator(p, roundNum),
+      phase, roundNum, currentAuthorId,
+      Boolean(data.submissions?.[roundNum]?.[uid]),
+      currentAuthorId ? hasVotedForTarget(roundVotes, uid, currentAuthorId) : false
+    ])
+  );
+  if (sig === state.lastPlayersSig) return;
+  state.lastPlayersSig = sig;
+
+  list.innerHTML = "";
+  for (const [uid, p] of Object.entries(players).sort(comparePlayers)) {
     const li = document.createElement("li");
     li.className = "live-rank-item";
     const img = document.createElement("img");
@@ -780,6 +887,11 @@ function renderLiveLeaderboard(data) {
       const badge = document.createElement("span");
       badge.className = "vote-state-badge vote-state--stale";
       badge.textContent = "RECONNEXION...";
+      metaBox.appendChild(badge);
+    } else if (isSpectator(p, roundNum) && phase !== "lobby") {
+      const badge = document.createElement("span");
+      badge.className = "vote-state-badge vote-state--spec";
+      badge.textContent = "SPECTATEUR";
       metaBox.appendChild(badge);
     } else if ((phase === "vote" || phase === "reveal") && currentAuthorId) {
       const badge = document.createElement("span");
@@ -900,11 +1012,27 @@ async function kickPlayer(targetUid) {
   }
 }
 
+async function maybeElectNewHost(data) {
+  if (!state.online || !state.roomCode) return;
+  const meta = data.meta || {};
+  const hostPlayer = data.players?.[meta.hostId];
+  if (!hostPlayer?.disconnectedAt || Date.now() - hostPlayer.disconnectedAt <= RECONNECT_GRACE_MS) return;
+  const candidates = Object.entries(data.players || {})
+    .filter(([, p]) => !p.disconnectedAt)
+    .sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
+  if (candidates[0]?.[0] === state.uid) {
+    await update(roomRef("meta"), { hostId: state.uid, updatedAt: Date.now() }).catch(() => {});
+  }
+}
+
 function syncRoomState() {
   const data = state.roomData;
   const meta = data.meta || {};
   state.isHost = meta.hostId === state.uid;
   const players = data.players || {};
+  const roundNum = meta.round || 1;
+  const voteIndex = Number(meta.voteIndex) || 0;
+  const phase = meta.phase || "lobby";
 
   const list = $("player-list");
   list.innerHTML = "";
@@ -933,12 +1061,10 @@ function syncRoomState() {
 
   $("btn-start-game").classList.toggle("hidden", !state.isHost);
   $("btn-close-room").classList.toggle("hidden", !state.isHost);
-
-  const phase = meta.phase || "lobby";
-  const roundNum = meta.round || 1;
-  const voteIndex = Number(meta.voteIndex) || 0;
+  $("btn-archive-room").classList.toggle("hidden", !state.isHost);
 
   renderLiveLeaderboard(data);
+  if (!state.isHost) maybeElectNewHost(data);
 
   if (phase === "round" && state.isHost && allPlayersSubmitted(data, roundNum)) {
     const key = `to-vote-${roundNum}`;
@@ -966,7 +1092,11 @@ function syncRoomState() {
     }
   }
 
-  if (phase === "lobby") {
+  const stageSig = `${phase}|${roundNum}|${voteIndex}|${meta.endsAt || 0}|${meta.voteEndsAt || 0}|${meta.revealEndsAt || 0}`;
+  const stageChanged = stageSig !== state.lastStageSig;
+  state.lastStageSig = stageSig;
+
+  if (phase === "lobby" || phase === "archived") {
     state.transitioningKey = "";
     state.gameStartFxPlayed = false;
     setDrawer(null);
@@ -974,7 +1104,10 @@ function syncRoomState() {
     clearInterval(state.voteTimerInterval);
     clearInterval(state.revealTimerInterval);
     setMusicPhase("lobby");
-    showScreen("lobby");
+    if (phase === "archived") {
+      $("home-status").textContent = "Salon archivé et purgé.";
+      showScreen("home");
+    } else showScreen("lobby");
   } else if (phase === "round") {
     clearInterval(state.voteTimerInterval);
     clearInterval(state.revealTimerInterval);
@@ -987,7 +1120,9 @@ function syncRoomState() {
       state.gameStartFxPlayed = true;
       triggerStageFx("start", `MANCHE ${roundNum} — C'EST PARTI`, 1900);
     }
-    setupRound(roundNum, meta.endsAt || Date.now() + ROUND_SECONDS * 1000);
+    if (stageChanged || state.lastRoundSeen !== roundNum) {
+      setupRound(roundNum, meta.endsAt || Date.now() + ROUND_SECONDS * 1000);
+    }
   } else if (phase === "vote") {
     clearInterval(state.timerInterval);
     clearInterval(state.revealTimerInterval);
@@ -997,11 +1132,11 @@ function syncRoomState() {
     $("view-reveal").classList.add("hidden");
     showScreen("ingame");
     const voteKey = `${roundNum}-${voteIndex}`;
-    if (state.lastVoteKeySeen && state.lastVoteKeySeen !== voteKey && voteIndex > 0) {
+    if (stageChanged && state.lastVoteKeySeen && state.lastVoteKeySeen !== voteKey && voteIndex > 0) {
       triggerStageFx("goofy", "BOING ! SUIVANT", 2100);
     }
     state.lastVoteKeySeen = voteKey;
-    setupVote(roundNum, voteIndex, meta.voteEndsAt || Date.now() + VOTE_SECONDS * 1000);
+    if (stageChanged) setupVote(roundNum, voteIndex, meta.voteEndsAt || Date.now() + VOTE_SECONDS * 1000);
   } else if (phase === "reveal") {
     clearInterval(state.timerInterval);
     clearInterval(state.voteTimerInterval);
@@ -1009,7 +1144,7 @@ function syncRoomState() {
     $("view-vote").classList.add("hidden");
     $("view-reveal").classList.remove("hidden");
     showScreen("ingame");
-    setupReveal(roundNum, voteIndex, meta.revealEndsAt || Date.now() + REVEAL_SECONDS * 1000);
+    if (stageChanged) setupReveal(roundNum, voteIndex, meta.revealEndsAt || Date.now() + REVEAL_SECONDS * 1000);
   } else if (phase === "podium") {
     state.transitioningKey = "";
     setDrawer(null);
@@ -1017,8 +1152,10 @@ function syncRoomState() {
     clearInterval(state.voteTimerInterval);
     clearInterval(state.revealTimerInterval);
     setMusicPhase("podium");
-    playSfx("podium");
-    renderPodium();
+    if (stageChanged) {
+      playSfx("podium");
+      renderPodium();
+    }
     showScreen("podium");
   }
 }
@@ -1028,12 +1165,8 @@ async function startRound(roundNum) {
   state.lastVoteKeySeen = "";
   const endsAt = Date.now() + ROUND_SECONDS * 1000;
   const payload = { phase: "round", round: roundNum, endsAt, voteIndex: 0, voteEndsAt: 0, revealEndsAt: 0, updatedAt: Date.now() };
-  if (state.online) {
-    await update(roomRef("meta"), payload);
-  } else {
-    state.roomData.meta = { ...state.roomData.meta, ...payload };
-    syncRoomState();
-  }
+  if (state.online) await update(roomRef("meta"), payload);
+  else { state.roomData.meta = { ...state.roomData.meta, ...payload }; syncRoomState(); }
 }
 
 function setupRound(roundNum, endsAt) {
@@ -1049,7 +1182,10 @@ function setupRound(roundNum, endsAt) {
     $("btn-submit-meme").disabled = false;
     $("round-status").textContent = "";
   }
-  $("btn-submit-meme").disabled = state.submittedRound === roundNum;
+  const spec = isSpectator(state.roomData?.players?.[state.uid], roundNum);
+  $("btn-submit-meme").disabled = spec || state.submittedRound === roundNum;
+  $("btn-reroll").disabled = spec || state.rerollsLeft === 0;
+  if (spec) $("round-status").textContent = "Mode spectateur : tu rejoindras la manche suivante.";
   $("round-label").textContent = `MANCHE ${roundNum} / ${TOTAL_ROUNDS}`;
   $("reroll-counter").textContent = `RELANCES ${state.rerollsLeft}/${MAX_REROLLS}`;
   renderMemeToCanvas($("meme-canvas"), $("meme-text").value, state.roundPhoto, "round");
@@ -1069,7 +1205,7 @@ function setupRound(roundNum, endsAt) {
     }
   };
   updateClock();
-  state.timerInterval = window.setInterval(updateClock, 250);
+  state.timerInterval = window.setInterval(updateClock, 500);
 }
 
 async function rerollPhoto() {
@@ -1079,20 +1215,15 @@ async function rerollPhoto() {
   $("reroll-counter").textContent = `RELANCES ${state.rerollsLeft}/${MAX_REROLLS}`;
   if (state.rerollsLeft === 0) $("btn-reroll").disabled = true;
   playSfx("reroll");
-  const box = $("round-canvas-box");
-  if (box) { box.classList.remove("meme-box--reroll"); void box.offsetWidth; box.classList.add("meme-box--reroll"); }
   await renderMemeToCanvas($("meme-canvas"), $("meme-text").value, state.roundPhoto, "round");
 }
 
 async function submitMeme() {
-  if (state.submittedRound === (state.roomData?.meta?.round || 1)) return;
   const round = state.roomData?.meta?.round || 1;
+  if (state.submittedRound === round || isSpectator(state.roomData?.players?.[state.uid], round)) return;
   const payload = { photo: state.roundPhoto, text: ($("meme-text").value || "").trim().slice(0, 220), submittedAt: Date.now() };
   if (state.online) await set(roomRef(`submissions/${round}/${state.uid}`), payload);
-  else {
-    state.roomData.submissions[round] = state.roomData.submissions[round] || {};
-    state.roomData.submissions[round][state.uid] = payload;
-  }
+  else { state.roomData.submissions[round] = state.roomData.submissions[round] || {}; state.roomData.submissions[round][state.uid] = payload; }
   state.submittedRound = round;
   playSfx("submit");
   $("btn-submit-meme").disabled = true;
@@ -1103,14 +1234,8 @@ async function submitMeme() {
 async function moveToVote(roundNum) {
   const voteEndsAt = Date.now() + VOTE_SECONDS * 1000;
   const payload = { phase: "vote", round: roundNum, voteIndex: 0, voteEndsAt, revealEndsAt: 0, updatedAt: Date.now() };
-  if (state.online) {
-    await update(roomRef("meta"), payload);
-    state.transitioningKey = "";
-  } else {
-    state.roomData.meta = { ...state.roomData.meta, ...payload };
-    state.transitioningKey = "";
-    syncRoomState();
-  }
+  if (state.online) { await update(roomRef("meta"), payload); state.transitioningKey = ""; }
+  else { state.roomData.meta = { ...state.roomData.meta, ...payload }; state.transitioningKey = ""; syncRoomState(); }
 }
 
 function setupVote(roundNum, voteIndex, voteEndsAt) {
@@ -1129,14 +1254,11 @@ function setupVote(roundNum, voteIndex, voteEndsAt) {
       clearInterval(state.voteTimerInterval);
       clock.classList.remove("hud-clock--urgent");
       const key = `to-reveal-${roundNum}-${safeIndex}`;
-      if (state.isHost && state.transitioningKey !== key) {
-        state.transitioningKey = key;
-        await moveToReveal(roundNum, safeIndex, entries.length);
-      }
+      if (state.isHost && state.transitioningKey !== key) { state.transitioningKey = key; await moveToReveal(roundNum, safeIndex, entries.length); }
     }
   };
   updateVoteClock();
-  state.voteTimerInterval = window.setInterval(updateVoteClock, 250);
+  state.voteTimerInterval = window.setInterval(updateVoteClock, 500);
 
   if (!entries.length) {
     $("vote-author").textContent = "Aucun mème soumis.";
@@ -1154,16 +1276,18 @@ function setupVote(roundNum, voteIndex, voteEndsAt) {
   authorBox.append(img, span);
   renderMemeToCanvas($("vote-canvas"), meme.text, meme.photo, "vote");
 
+  const spec = isSpectator(state.roomData?.players?.[state.uid], roundNum);
   const isSelf = authorId === state.uid;
   const alreadyVoted = hasVotedForTarget(state.roomData?.votes?.[roundNum], state.uid, authorId);
-  $("btn-vote-like").disabled = isSelf || alreadyVoted;
-  $("btn-vote-mid").disabled = isSelf || alreadyVoted;
-  $("btn-vote-ntm").disabled = isSelf || alreadyVoted;
-  $("vote-status").textContent = isSelf ? "Tu ne peux pas voter pour ton propre mème." : alreadyVoted ? "Vote enregistré, en attente des autres..." : "";
+  $("btn-vote-like").disabled = spec || isSelf || alreadyVoted;
+  $("btn-vote-mid").disabled = spec || isSelf || alreadyVoted;
+  $("btn-vote-ntm").disabled = spec || isSelf || alreadyVoted;
+  $("vote-status").textContent = spec ? "Mode spectateur." : isSelf ? "Tu ne peux pas voter pour ton propre mème." : alreadyVoted ? "Vote enregistré, en attente des autres..." : "";
 }
 
 async function castVote(value, sfxKey, animKind) {
   const meta = state.roomData?.meta || {};
+  if (meta.phase !== "vote") return;
   const round = meta.round || 1;
   const voteIndex = Number(meta.voteIndex) || 0;
   const entries = getRoundSubmissionEntries(state.roomData, round);
@@ -1172,13 +1296,8 @@ async function castVote(value, sfxKey, animKind) {
   if (!targetId || targetId === state.uid) return;
 
   if (state.online) {
-    try {
-      await set(roomRef(`votes/${round}/${state.uid}/${targetId}`), value);
-    } catch (err) {
-      logDiag("vote set failed", err?.code || err?.message);
-      $("vote-status").textContent = `Vote refusé (${err?.code || "RTDB"})`;
-      return;
-    }
+    try { await set(roomRef(`votes/${round}/${state.uid}/${targetId}`), value); }
+    catch (err) { $("vote-status").textContent = `Vote refusé (${err?.code || "RTDB"})`; return; }
   } else {
     state.roomData.votes[round] = state.roomData.votes[round] || {};
     state.roomData.votes[round][state.uid] = state.roomData.votes[round][state.uid] || {};
@@ -1193,18 +1312,12 @@ async function castVote(value, sfxKey, animKind) {
   $("vote-status").textContent = "Vote enregistré.";
 }
 
-async function moveToReveal(roundNum, voteIndex, totalEntries) {
+async function moveToReveal(roundNum, voteIndex) {
   await recomputeScores();
   const revealEndsAt = Date.now() + REVEAL_SECONDS * 1000;
   const payload = { phase: "reveal", round: roundNum, voteIndex, revealEndsAt, updatedAt: Date.now() };
-  if (state.online) {
-    await update(roomRef("meta"), payload);
-    state.transitioningKey = "";
-  } else {
-    state.roomData.meta = { ...state.roomData.meta, ...payload };
-    state.transitioningKey = "";
-    syncRoomState();
-  }
+  if (state.online) { await update(roomRef("meta"), payload); state.transitioningKey = ""; }
+  else { state.roomData.meta = { ...state.roomData.meta, ...payload }; state.transitioningKey = ""; syncRoomState(); }
 }
 
 function setupReveal(roundNum, voteIndex, revealEndsAt) {
@@ -1230,7 +1343,7 @@ function setupReveal(roundNum, voteIndex, revealEndsAt) {
 
     const roundVotes = state.roomData?.votes?.[roundNum] || {};
     const players = state.roomData?.players || {};
-    const rows = Object.entries(players).filter(([pid]) => pid !== authorId);
+    const rows = Object.entries(players).filter(([pid, p]) => pid !== authorId && !isSpectator(p, roundNum));
 
     for (const [voterId, voter] of rows) {
       const rawVal = roundVotes?.[voterId]?.[authorId];
@@ -1253,7 +1366,6 @@ function setupReveal(roundNum, voteIndex, revealEndsAt) {
         tag.className = `verdict-tag ${vm.cls}`;
         tag.textContent = vm.label;
       }
-
       li.append(vWrap, tag);
       list.appendChild(li);
     }
@@ -1272,14 +1384,8 @@ function setupReveal(roundNum, voteIndex, revealEndsAt) {
         if (safeIndex + 1 < total) {
           const nextEndsAt = Date.now() + VOTE_SECONDS * 1000;
           const payload = { phase: "vote", voteIndex: safeIndex + 1, voteEndsAt: nextEndsAt, revealEndsAt: 0, updatedAt: Date.now() };
-          if (state.online) {
-            await update(roomRef("meta"), payload);
-            state.transitioningKey = "";
-          } else {
-            state.roomData.meta = { ...state.roomData.meta, ...payload };
-            state.transitioningKey = "";
-            syncRoomState();
-          }
+          if (state.online) { await update(roomRef("meta"), payload); state.transitioningKey = ""; }
+          else { state.roomData.meta = { ...state.roomData.meta, ...payload }; state.transitioningKey = ""; syncRoomState(); }
         } else {
           await advanceFromVote();
         }
@@ -1287,7 +1393,7 @@ function setupReveal(roundNum, voteIndex, revealEndsAt) {
     }
   };
   updateRevealClock();
-  state.revealTimerInterval = window.setInterval(updateRevealClock, 250);
+  state.revealTimerInterval = window.setInterval(updateRevealClock, 500);
 }
 
 async function advanceFromVote() {
@@ -1296,21 +1402,19 @@ async function advanceFromVote() {
   const round = state.roomData?.meta?.round || 1;
   await recomputeScores();
   if (round < TOTAL_ROUNDS) await startRound(round + 1);
-  else if (state.online) {
-    await update(roomRef("meta"), { phase: "podium", updatedAt: Date.now() });
-    state.transitioningKey = "";
-  } else {
-    state.roomData.meta.phase = "podium";
-    state.transitioningKey = "";
-    syncRoomState();
-  }
+  else if (state.online) { await update(roomRef("meta"), { phase: "podium", updatedAt: Date.now() }); state.transitioningKey = ""; }
+  else { state.roomData.meta.phase = "podium"; state.transitioningKey = ""; syncRoomState(); }
 }
 
 async function recomputeScores() {
   const players = state.roomData?.players || {};
   const totals = {};
-  for (const id of Object.keys(players)) totals[id] = { score: 0, likes: 0, ntm: 0 };
-  for (const roundVotes of Object.values(state.roomData?.votes || {})) {
+  const history = {};
+  for (const id of Object.keys(players)) {
+    totals[id] = { score: 0, likes: 0, ntm: 0, mid: 0 };
+    history[id] = [];
+  }
+  for (const [roundKey, roundVotes] of Object.entries(state.roomData?.votes || {})) {
     for (const targets of Object.values(roundVotes || {})) {
       for (const [targetId, rawVal] of Object.entries(targets || {})) {
         if (!totals[targetId] || rawVal === undefined || rawVal === null) continue;
@@ -1318,10 +1422,13 @@ async function recomputeScores() {
         if (Number.isNaN(val)) continue;
         totals[targetId].score += val;
         if (val === POINTS.like) totals[targetId].likes += 1;
-        if (val === POINTS.ntm) totals[targetId].ntm += 1;
+        else if (val === POINTS.ntm) totals[targetId].ntm += 1;
+        else totals[targetId].mid += 1;
+        history[targetId].push({ round: Number(roundKey), val });
       }
     }
   }
+  state.voteHistory = history;
   if (state.online) {
     const updates = {};
     for (const [id, stats] of Object.entries(totals)) {
@@ -1335,9 +1442,12 @@ async function recomputeScores() {
   }
 }
 
-function pickTrashTitle(p, idx, total) {
+function pickTrashTitle(uid, p, idx, total) {
+  const hist = state.voteHistory?.[uid] || [];
+  const ntmCount = hist.filter((h) => h.val === POINTS.ntm).length;
+  const likeCount = hist.filter((h) => h.val === POINTS.like).length;
   if (idx === total - 1 && total > 1) return "Déchet certifié";
-  if ((p.ntm || 0) >= (p.likes || 0) + 2) return "Menace publique";
+  if (ntmCount >= likeCount + 2) return "Menace publique";
   return TRASH_TITLES[idx % TRASH_TITLES.length];
 }
 
@@ -1360,14 +1470,13 @@ async function renderPodium() {
   const players = Object.entries(state.roomData?.players || {}).sort(comparePlayers);
   const top3 = $("podium-top3");
   top3.innerHTML = "";
-  players.slice(0, 3).forEach(([, p], idx) => {
+  players.slice(0, 3).forEach(([uid, p], idx) => {
     const div = document.createElement("div");
     div.className = `podium-tile ${idx === 0 ? "rank-1" : ""}`;
-    div.style.animationDelay = `${idx * 90}ms`;
     const badge = document.createElement("div"); badge.className = "hud-pill"; badge.textContent = `#${idx + 1}`;
     const img = document.createElement("img"); img.className = "avatar-img"; img.style.cssText = "width:74px;height:74px;margin:12px auto;"; img.src = encodeAssetUrl(p.avatar || DEFAULT_AVATAR); img.alt = "";
     const name = document.createElement("div"); const strong = document.createElement("strong"); strong.textContent = p.name || "Joueur"; name.appendChild(strong);
-    const trash = document.createElement("div"); trash.className = "trash-title"; trash.textContent = pickTrashTitle(p, idx, players.length);
+    const trash = document.createElement("div"); trash.className = "trash-title"; trash.textContent = pickTrashTitle(uid, p, idx, players.length);
     const score = document.createElement("div"); score.textContent = `${p.score || 0} pts (${p.likes || 0} likes / ${p.ntm || 0} ntm)`;
     div.append(badge, img, name, trash, score);
     top3.appendChild(div);
@@ -1375,9 +1484,9 @@ async function renderPodium() {
 
   const lb = $("leaderboard");
   lb.innerHTML = "";
-  players.forEach(([, p], idx) => {
+  players.forEach(([uid, p], idx) => {
     const li = document.createElement("li");
-    li.textContent = `${p.name || "Joueur"} — ${p.score || 0} pts (${pickTrashTitle(p, idx, players.length)})`;
+    li.textContent = `${p.name || "Joueur"} — ${p.score || 0} pts (${pickTrashTitle(uid, p, idx, players.length)})`;
     lb.appendChild(li);
   });
 
@@ -1435,6 +1544,11 @@ function bindEvents() {
   $("btn-back-home").addEventListener("click", () => showScreen("home"));
   $("btn-enter-lobby").addEventListener("click", enterLobby);
 
+  $("photo-file-input").addEventListener("change", async (e) => {
+    await addPhotosToProject(e.target.files);
+    e.target.value = "";
+  });
+
   $("btn-copy-code").addEventListener("click", async () => { await navigator.clipboard?.writeText(state.roomCode || ""); $("lobby-status").textContent = "Code copié."; });
   $("btn-share-link").addEventListener("click", async () => {
     const inviteUrl = getInviteUrl(state.roomCode || "");
@@ -1455,12 +1569,6 @@ function bindEvents() {
     const v = $("meme-text").value;
     $("meme-char-count").textContent = `${v.length} / 220`;
     renderMemeToCanvas($("meme-canvas"), v, state.roundPhoto, "round");
-  });
-  $("meme-text").addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-      e.preventDefault();
-      submitMeme();
-    }
   });
   $("btn-reroll").addEventListener("click", rerollPhoto);
   $("btn-submit-meme").addEventListener("click", submitMeme);
@@ -1493,9 +1601,31 @@ function bindEvents() {
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.activeDrawer) setDrawer(null); });
 
   $("btn-replay").addEventListener("click", async () => {
-    state.lastRoundSeen = 0; state.submittedRound = 0; state.transitioningKey = ""; state.lastVoteKeySeen = "";
+    state.lastRoundSeen = 0; state.submittedRound = 0; state.transitioningKey = ""; state.lastVoteKeySeen = ""; state.lastStageSig = "";
     if (state.online && state.isHost) await update(roomRef("meta"), { phase: "lobby", round: 0, endsAt: 0, voteIndex: 0, voteEndsAt: 0, revealEndsAt: 0, updatedAt: Date.now() });
     else showScreen("lobby");
+  });
+
+  $("btn-archive-room").addEventListener("click", async () => {
+    if (!state.isHost || !state.online || !state.roomCode) return;
+    await update(roomRef(), {
+      "meta/phase": "archived",
+      "meta/updatedAt": Date.now(),
+      submissions: null,
+      votes: null,
+      chat: null,
+      reactions: null
+    }).catch(() => {});
+    clearRoomSubscriptions();
+    state.roomCode = null;
+    $("room-badge").classList.add("hidden");
+    $("home-status").textContent = "Salon archivé et purgé.";
+    showScreen("home");
+  });
+
+  document.addEventListener("visibilitychange", async () => {
+    if (document.hidden || !state.online || !state.roomCode || !state.uid) return;
+    try { await update(roomRef(`players/${state.uid}`), { lastSeen: Date.now(), disconnectedAt: null }); } catch {}
   });
 }
 

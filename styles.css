@@ -37,33 +37,20 @@ html, body {
     radial-gradient(circle at 20% 25%, rgba(242, 176, 30, 0.08), transparent 42%),
     radial-gradient(circle at 80% 75%, rgba(140, 224, 181, 0.06), transparent 45%),
     radial-gradient(circle at 50% 50%, rgba(130, 62, 210, 0.1), transparent 55%);
-  animation: driftBg 18s ease-in-out infinite alternate;
 }
 
 body::before {
   content: "";
   position: fixed;
-  inset: -40px;
+  inset: 0;
   pointer-events: none;
   z-index: 300;
-  opacity: 0.04;
+  opacity: 0.03;
   background-image: radial-gradient(rgba(255, 255, 255, 0.8) 0.5px, transparent 0.5px);
   background-size: 4px 4px;
-  animation: grainShift 0.8s steps(2) infinite;
 }
 
 .hidden { display: none !important; }
-
-.shimmer-border { position: relative; overflow: hidden; }
-.shimmer-border::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: linear-gradient(115deg, transparent 30%, rgba(242, 176, 30, 0.12) 50%, transparent 70%);
-  transform: translateX(-100%);
-  animation: borderSweep 6s ease-in-out infinite;
-}
 
 .shimmer-cta { position: relative; overflow: hidden; }
 .shimmer-cta::after {
@@ -73,12 +60,9 @@ body::before {
   left: -120%;
   width: 60%;
   height: 100%;
-  background: linear-gradient(120deg, transparent, rgba(255, 255, 255, 0.35), transparent);
-  animation: ctaSweep 3.8s ease-in-out infinite;
+  background: linear-gradient(120deg, transparent, rgba(255, 255, 255, 0.3), transparent);
+  animation: ctaSweep 4.8s ease-in-out infinite;
 }
-
-.pulse-badge { animation: softPulse 2.4s ease-in-out infinite; }
-.pulse-clock { animation: clockBreath 2s ease-in-out infinite; }
 
 .title-screen {
   position: fixed;
@@ -130,7 +114,7 @@ body::before {
 .vol-control input { width: 68px; accent-color: var(--accent); }
 
 .shell { max-width: 1320px; margin: 0 auto; padding: 24px 4vw 104px; }
-.screen--in { animation: enterUp 0.24s ease both; }
+.screen--in { animation: enterUp 0.2s ease both; }
 
 .meta-label { display: inline-block; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent); margin-bottom: 4px; }
 h1, h2, h3, .section-title { font-family: var(--font-display); font-weight: 900; text-transform: uppercase; letter-spacing: 0.03em; line-height: 0.94; }
@@ -170,9 +154,8 @@ h3 { font-size: 1.55rem; }
   justify-content: center;
   gap: 8px;
   touch-action: manipulation;
-  transition: background 0.16s, color 0.16s, border-color 0.16s, transform 0.14s;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
 }
-.btn:hover:not(:disabled) { transform: translateY(-1px); }
 .btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .btn-lg { min-height: 56px; font-size: 1.65rem; }
 .btn-play { min-height: 58px; min-width: 240px; font-size: 2rem; }
@@ -210,6 +193,8 @@ h3 { font-size: 1.55rem; }
 .player-chip .avatar-img { width: 38px; height: 38px; flex: none; }
 .player-chip--stale { opacity: 0.6; border-style: dashed; }
 
+.upload-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 10px; }
+
 .ingame-layout { display: grid; grid-template-columns: 1fr; gap: 18px; align-items: start; }
 @media (min-width: 980px) { .ingame-layout { grid-template-columns: 310px minmax(0, 1fr); } }
 
@@ -226,8 +211,8 @@ h3 { font-size: 1.55rem; }
 
 .vote-state-badge { display: inline-block; align-self: flex-start; font-size: 0.62rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; padding: 1px 6px; border: 1px solid var(--line); }
 .vote-state--done { color: var(--mint); border-color: var(--mint); }
-.vote-state--wait { color: var(--accent); border-color: var(--accent); animation: softPulse 1.6s ease-in-out infinite; }
-.vote-state--author { color: var(--muted); border-color: var(--line); }
+.vote-state--wait { color: var(--accent); border-color: var(--accent); }
+.vote-state--author, .vote-state--spec { color: var(--muted); border-color: var(--line); }
 .vote-state--stale { color: var(--danger); border-color: var(--danger); }
 .live-score { font-family: var(--font-display); font-size: 1.35rem; font-weight: 900; color: var(--accent); font-variant-numeric: tabular-nums; }
 
@@ -237,7 +222,7 @@ h3 { font-size: 1.55rem; }
 .reaction-btn:hover { border-color: var(--accent); }
 
 .chat-messages { list-style: none; height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 4px; scroll-margin-bottom: 16px; }
-.chat-msg { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 8px; align-items: start; padding: 6px 8px; background: var(--bg); border: 1px solid var(--line); font-size: 0.78rem; line-height: 1.35; animation: enterUp 0.2s ease both; }
+.chat-msg { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 8px; align-items: start; padding: 6px 8px; background: var(--bg); border: 1px solid var(--line); font-size: 0.78rem; line-height: 1.35; }
 .chat-msg--reaction { border-color: var(--accent); }
 .chat-msg .avatar-img { width: 24px; height: 24px; }
 .chat-author { font-weight: 700; color: var(--accent); margin-right: 4px; }
@@ -288,7 +273,7 @@ h3 { font-size: 1.55rem; }
 .hud-pill { padding: 6px 12px; border: 1px solid var(--line); background: var(--surface); font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
 .hud-pill--accent { background: var(--accent); border-color: var(--accent); color: var(--bg); }
 .hud-clock { padding: 4px 14px; border: 1px solid var(--accent); color: var(--accent); font-family: var(--font-display); font-size: 1.7rem; font-variant-numeric: tabular-nums; }
-.hud-clock--urgent { background: var(--danger); border-color: var(--danger); color: var(--text); animation: urgentPulse 0.6s ease-in-out infinite alternate; }
+.hud-clock--urgent { background: var(--danger); border-color: var(--danger); color: var(--text); }
 
 .studio-grid, .vote-grid-layout, .reveal-grid { display: grid; grid-template-columns: 1fr; gap: 18px; }
 @media (min-width: 780px) {
@@ -296,7 +281,6 @@ h3 { font-size: 1.55rem; }
 }
 
 .meme-stage { width: 100%; max-width: 480px; margin: 0 auto; aspect-ratio: 1 / 1; border: 1px solid var(--accent); background: #ffffff; }
-.meme-box--reroll { animation: rerollFlash 0.35s ease; }
 canvas { width: 100%; height: 100%; display: block; }
 
 .studio-dock, .vote-dock, .reveal-dock { display: flex; flex-direction: column; gap: 12px; }
@@ -317,27 +301,19 @@ canvas { width: 100%; height: 100%; display: block; }
 .verdict-tag--ntm { background: var(--danger); color: var(--text); }
 
 .podium-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-.podium-tile { border: 1px solid var(--line); background: var(--bg); padding: 18px; text-align: center; animation: enterUp 0.28s ease both, floatGentle 4s ease-in-out infinite; }
+.podium-tile { border: 1px solid var(--line); background: var(--bg); padding: 18px; text-align: center; }
 .podium-tile.rank-1 { border-color: var(--accent); box-shadow: 0 0 28px rgba(242, 176, 30, 0.14); }
 .trash-title { margin-top: 8px; font-family: var(--font-display); font-size: 1.25rem; color: var(--accent); text-transform: uppercase; letter-spacing: 0.05em; }
 .rank-list { padding-left: 22px; font-weight: 600; line-height: 1.8; }
 .export-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
 .export-card { border: 1px solid var(--line); background: var(--bg); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
-.export-card img { width: 100%; aspect-ratio: 1 / 1; object-fit: fill; }
+.export-card img { width: 100%; aspect-ratio: 1080 / 1220; object-fit: fill; }
 .export-actions { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
 
 .status-line { min-height: 18px; font-size: 0.82rem; font-weight: 500; color: var(--muted); }
 
-@keyframes enterUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes rerollFlash { 0% { opacity: 0.6; transform: scale(0.98); } 100% { opacity: 1; transform: scale(1); } }
-@keyframes driftBg { 0% { transform: translate(0, 0) scale(1); } 100% { transform: translate(2%, -2%) scale(1.05); } }
-@keyframes grainShift { 0% { transform: translate(0, 0); } 50% { transform: translate(-2px, 2px); } 100% { transform: translate(2px, -1px); } }
-@keyframes borderSweep { 0%, 70% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
-@keyframes ctaSweep { 0%, 60% { left: -120%; } 100% { left: 160%; } }
-@keyframes softPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.72; } }
-@keyframes clockBreath { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.03); } }
-@keyframes urgentPulse { from { transform: scale(1); } to { transform: scale(1.06); } }
-@keyframes floatGentle { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+@keyframes enterUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes ctaSweep { 0%, 65% { left: -120%; } 100% { left: 160%; } }
 
 @keyframes gameStartSlam {
   0% { opacity: 0; transform: scale(2.1) rotate(-7deg); }
