@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
   <title>Sacré Meme</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%231C0D2E'/%3E%3Ctext x='50%25' y='56%25' dominant-baseline='middle' text-anchor='middle' font-family='Impact,sans-serif' font-weight='900' font-size='32' fill='%23F2B01E'%3ESM%3C/text%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -30,6 +30,7 @@
       <div class="brand-row">
         <span class="brand-name">Sacré Meme</span>
         <span id="room-badge" class="room-chip pulse-badge hidden"></span>
+        <span id="conn-badge" class="conn-chip hidden"></span>
       </div>
       <div class="audio-row">
         <button id="btn-mute" class="btn-mini" type="button">SON : ON</button>
@@ -57,7 +58,7 @@
             <button id="btn-create-room" class="btn btn-accent btn-lg shimmer-cta" type="button">Créer un salon</button>
             <div class="divider"><span>OU</span></div>
             <div class="join-bar">
-              <input id="join-code" class="input code-input" type="text" maxlength="4" placeholder="CODE" autocomplete="off" />
+              <input id="join-code" class="input code-input" type="text" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" />
               <button id="btn-join-room" class="btn btn-outline" type="button">Rejoindre</button>
             </div>
             <p id="home-status" class="status-line"></p>
@@ -135,12 +136,19 @@
                 </div>
                 <button class="btn-close-drawer" type="button" data-close-drawer aria-label="Fermer le tchat">✕</button>
               </div>
+              <div id="reaction-bar" class="reaction-bar" role="group" aria-label="Réactions rapides">
+                <button type="button" class="reaction-btn" data-reaction="💀">💀</button>
+                <button type="button" class="reaction-btn" data-reaction="🤡">🤡</button>
+                <button type="button" class="reaction-btn" data-reaction="🔥">🔥</button>
+                <button type="button" class="reaction-btn" data-reaction="💩">💩</button>
+                <button type="button" class="reaction-btn" data-reaction="🫡">🫡</button>
+              </div>
               <ul id="chat-messages" class="chat-messages" aria-live="polite"></ul>
               <form id="chat-form" class="chat-form" autocomplete="off">
-                <input id="chat-input" class="input chat-input" type="text" maxlength="160" placeholder="Écrire un message..." />
-                <button class="btn btn-accent chat-send" type="submit">OK</button>
+                <input id="chat-input" class="input chat-input" type="text" maxlength="160" enterkeyhint="send" placeholder="Écrire un message..." />
+                <button id="chat-send-btn" class="btn btn-accent chat-send" type="submit">OK</button>
               </form>
-              <p id="chat-status" class="status-line"></p>
+              <p id="chat-status" class="status-line" aria-live="polite"></p>
             </div>
           </aside>
 
@@ -159,8 +167,11 @@
 
                 <div class="studio-dock">
                   <label class="field">
-                    <span>Légende</span>
-                    <textarea id="meme-text" class="textarea" rows="3" maxlength="220" placeholder="Écris ta légende..."></textarea>
+                    <span class="field-row">
+                      <span>Légende</span>
+                      <span id="meme-char-count" class="char-counter">0 / 220</span>
+                    </span>
+                    <textarea id="meme-text" class="textarea" rows="3" maxlength="220" placeholder="Écris ta légende... (Ctrl/Cmd + Entrée pour valider)"></textarea>
                   </label>
                   <div class="action-pair">
                     <button id="btn-reroll" class="btn btn-outline" type="button">Relancer photo</button>
@@ -190,7 +201,26 @@
                     <button id="btn-vote-mid" class="btn btn-vote btn-mid" type="button">mid</button>
                     <button id="btn-vote-ntm" class="btn btn-vote btn-ntm" type="button">nique ta mère</button>
                   </div>
-                  <p id="vote-status" class="status-line"></p>
+                  <p id="vote-status" class="status-line" aria-live="polite"></p>
+                </div>
+              </div>
+            </div>
+
+            <div id="view-reveal" class="play-layout hidden">
+              <div class="hud-bar">
+                <span id="reveal-label" class="hud-pill hud-pill--accent pulse-badge">RÉVÉLATION DES VOTES</span>
+                <span id="reveal-timer" class="hud-clock">4s</span>
+                <span id="reveal-progress" class="hud-pill">0 / 0</span>
+              </div>
+
+              <div class="reveal-grid">
+                <div class="meme-stage shimmer-border">
+                  <canvas id="reveal-canvas" width="1080" height="1080"></canvas>
+                </div>
+                <div class="reveal-dock">
+                  <div id="reveal-author" class="author-tag"></div>
+                  <p class="meta-label">Qui a voté quoi</p>
+                  <ul id="reveal-votes-list" class="reveal-votes-list"></ul>
                 </div>
               </div>
             </div>
